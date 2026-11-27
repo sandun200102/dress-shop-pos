@@ -1,0 +1,14 @@
+{
+  "overview": "Overview dashboard",
+  "checkout": "Checkout & billing",
+  "returns": "Returns & exchanges",
+  "inventory": "Inventory & barcode labels",
+  "sales": "Sales history & graphs",
+  "exportSales": "Export sales CSV",
+  "settings": "Shop & printer settings",
+  "backup": "Cloud backup settings",
+  "restore": "Restore database backups",
+  "finance": "Income, expenses & finance reports",
+  "hrm": "Staff management, payroll & salary reports",
+  "grn": "Goods received & credit payments"
+}

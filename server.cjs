@@ -1,0 +1,163 @@
+const express=require('express')
+const {Pool,types}=require('pg')
+const path=require('node:path')
+const {randomBytes}=require('node:crypto')
+const {business,permissions:businessPermissions}=require('./business.cjs')
+const {open}=require('./db.cjs')
+const {localAuth}=require('./auth.cjs')
+const paperOptions=require('./print-paper.json')
+const {formatReceipt,cash}=require('./receipt.cjs')
+
+types.setTypeParser(20,input=>{
+ const value=Number(input)
+ if(!Number.isSafeInteger(value))throw Error('Database number exceeds the supported range.')
+ return value
+})
+
+async function createApp(pool,{origin,username,password}={}){
+ const auth=await localAuth(pool)
+ if(!auth.status().configured){
+  if(!username||!password)throw Error('Set POS_ADMIN_USERNAME and POS_ADMIN_PASSWORD for the first launch.')
+  await auth.create({username,password})
+ }
+ const db=open(pool)
+ const app=express()
+ app.disable('x-powered-by')
+ const sessions=new Map()
+ const ttl=8*60*60*1000
+ const cookieName='dress_pos_session'
+ const secure=origin?.startsWith('https://')
+ const root=path.join(__dirname,'dist')
+ const access={
+  ...businessPermissions,
+  authStatus:'public',login:'public',logout:'session',registerInfo:'session',changePassword:'session',
+  listUsers:'superAdmin',addUser:'superAdmin',saveAccess:'superAdmin',resetPassword:'superAdmin',saveReceiptLogo:'superAdmin',
+  products:['checkout','inventory','overview'],variantOptions:'inventory',addVariantOption:'inventory',saveProduct:'inventory',
+  scan:'checkout',checkout:'checkout',returnSale:[['checkout','returns']],receipt:[['checkout','returns'],'sales','overview'],
+  report:['sales','overview'],exportSales:[['sales','exportSales']],print:['checkout','returns','sales'],saveSettings:'settings'
+ }
+ async function settings(){
+  return (await pool.query("SELECT value FROM register_state WHERE key='settings'")).rows[0]?.value??{}
+ }
+ async function patchSettings(patch){
+  await pool.query("INSERT INTO register_state(key,value) VALUES('settings',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=register_state.value||excluded.value",[JSON.stringify(patch)])
+ }
+ function issue(receipt,client){
+  client.issued.add(receipt.id)
+  if(client.issued.size>500)client.issued.delete(client.issued.values().next().value)
+  return receipt
+ }
+ function reportRange({from,to}){
+  if(typeof from!=='string'||typeof to!=='string'||!Number.isFinite(Date.parse(from))||!Number.isFinite(Date.parse(to))||from>=to)throw Error('Choose a valid date range.')
+  return [from,to]
+ }
+ function overviewBounds(){
+  const sriLanka=330*60000
+  const day=86400000
+  const end=(Math.floor((Date.now()+sriLanka)/day)+1)*day-sriLanka
+  return [new Date(end-7*day).toISOString(),new Date(end).toISOString()]
+ }
+ const handlers={
+  ...business(pool,auth),
+  authStatus:()=>auth.status(),login:auth.login,logout:auth.logout,changePassword:auth.changePassword,
+  listUsers:auth.listUsers,addUser:auth.addUser,saveAccess:auth.saveAccess,resetPassword:auth.resetPassword,
+  registerInfo:async()=>{const data=await settings();return {shop:data.shop||'Dress Shop',threshold:data.threshold??2,logoSet:!!data.receiptLogo}},
+  products:db.products,variantOptions:db.variantOptions,addVariantOption:db.addVariantOption,saveProduct:db.saveProduct,
+  scan:db.scan,checkout:async(data,client)=>issue(await db.checkout(data),client),
+  returnSale:async(data,client)=>issue(await db.returnSale(data),client),
+  async receipt(id){
+   const row=await db.receipt(id)
+   if(!auth.allows('sales')&&!(auth.allows('checkout')&&auth.allows('returns'))){
+    const [from,to]=overviewBounds()
+    const created=new Date(row.created).toISOString()
+    if(created<from||created>=to)throw Error('This receipt is outside the overview date range.')
+   }
+   return row
+  },
+  report(data){
+   if(!auth.allows(data.overview===true?'overview':'sales'))throw Error('You do not have permission to use this report.')
+   return db.report(...(data.overview===true?overviewBounds():reportRange(data)))
+  },
+  async exportSales(data){
+   const rows=await db.report(...reportRange(data))
+   if(!rows.length)throw Error('There are no sales to export in this date range.')
+   const columns=['Receipt','Timestamp','Type','Original receipt','Payment method','Net amount (LKR)','Net cash (LKR)','Net card (LKR)']
+   const csv=rows.map(row=>[row.id,new Date(row.created).toISOString(),row.original?'Return / exchange':'Sale',row.original??'',row.method,cash(row.total),cash(row.cash_total),cash(row.card_total)])
+   return {filename:'sales.csv',content:'\ufeff'+[columns,...csv].map(values=>values.join(',')).join('\r\n')+'\r\n'}
+  },
+  saveSettings(data){
+   const threshold=Number(data.threshold)
+   if(!Number.isInteger(threshold)||threshold<0||threshold>10000)throw Error('Enter a stock alert level from 0 to 10000.')
+   return patchSettings({shop:String(data.shop??'').trim().slice(0,80)||'Dress Shop',threshold})
+  },
+  saveReceiptLogo(logo){
+   if(logo!==null){
+    const {width,height,data}=logo??{}
+    if(!Number.isInteger(width)||width<8||width>192||width%8||!Number.isInteger(height)||height<1||height>80||typeof data!=='string'||data.length>2560)throw Error('Invalid receipt logo.')
+    const bytes=Buffer.from(data,'base64')
+    if(bytes.toString('base64')!==data||bytes.length!==width*height/8||!bytes.some(Boolean))throw Error('Invalid receipt logo.')
+    logo={width,height,data}
+   }
+   return patchSettings({receiptLogo:logo})
+  },
+  async print(input,client){
+   const {id,paper}=typeof input==='number'?{id:input,paper:'58 mm'}:input??{}
+   if(!Number.isSafeInteger(id)||id<1||!Object.hasOwn(paperOptions,paper))throw Error('Select a valid receipt and paper size.')
+   if(!auth.allows('sales')&&!client.issued.has(id))throw Error('You can print receipts completed in this session.')
+   const data=await settings()
+   return {html:formatReceipt(await db.receipt(id),data.shop||'Dress Shop',data.receiptLogo,paperOptions[paper])}
+  }
+ }
+ app.use((req,res,next)=>{
+  res.set({'X-Content-Type-Options':'nosniff','X-Frame-Options':'SAMEORIGIN','Referrer-Policy':'no-referrer','Cache-Control':'no-store'})
+  next()
+ })
+ app.post('/api/pos',express.json({limit:'256kb'}),async(req,res)=>{
+  const expected=origin??'http://'+req.get('host')
+  if(req.get('origin')!==expected||!req.is('application/json'))return res.status(403).json({error:'Request rejected.'})
+  const {name,data}=req.body??{}
+  if(typeof name!=='string'||!Object.hasOwn(access,name))return res.status(404).json({error:'Action unavailable.'})
+  for(const [token,value] of sessions)if(value.expires<=Date.now())sessions.delete(token)
+  const token=(req.get('cookie')||'').split(';').map(part=>part.trim()).find(part=>part.startsWith(cookieName+'='))?.slice(cookieName.length+1)
+  const client=sessions.get(token)??{issued:new Set()}
+  const cookie={httpOnly:true,sameSite:'strict',secure,path:'/'}
+  try{
+   const value=await auth.withSession(client,()=>{
+    const permission=access[name]
+    if(permission!=='public'&&!auth.status().signedIn)throw Error('Sign in to access the register.')
+    if(!['public','session'].includes(permission)&&![].concat(permission).some(alternative=>[].concat(alternative).every(auth.allows)))throw Error('You do not have permission to use this feature.')
+    if(name==='login'&&sessions.size>=128)throw Error('Too many active POS sessions.')
+    return handlers[name](data,client)
+   })
+   if(name==='login'){
+    const key=randomBytes(32).toString('hex')
+    client.expires=Date.now()+ttl
+    sessions.delete(token)
+    sessions.set(key,client)
+    res.cookie(cookieName,key,{...cookie,maxAge:ttl})
+   }else if(name==='logout'||name==='authStatus'&&!value.signedIn&&sessions.has(token)){
+    sessions.delete(token)
+    res.clearCookie(cookieName,cookie)
+   }
+   res.json({value})
+  }catch(error){
+   if(error.code) console.error(error.code,error.message)
+   res.json({error:error.code==='23505'?'That value or barcode already exists.':error.code?'Database operation failed.':error.message})
+  }
+ })
+ app.use(express.static(root,{index:'index.html'}))
+ app.use((error,req,res,next)=>res.status(error.status===413?413:400).json({error:'Invalid request.'}))
+ return app
+}
+
+async function start(){
+ if(!process.env.DATABASE_URL)throw Error('Set DATABASE_URL to your Supabase Postgres connection string.')
+ const origin=process.env.APP_ORIGIN?new URL(process.env.APP_ORIGIN).origin:undefined
+ if(process.env.NODE_ENV==='production'&&!origin?.startsWith('https://'))throw Error('Set APP_ORIGIN to the public HTTPS web address.')
+ const pool=new Pool({connectionString:process.env.DATABASE_URL,max:5})
+ pool.on('error',error=>console.error('Database pool error:',error.code??error.name))
+ const app=await createApp(pool,{origin,username:process.env.POS_ADMIN_USERNAME,password:process.env.POS_ADMIN_PASSWORD})
+ app.listen(Number(process.env.PORT||8787),'0.0.0.0',()=>console.log('Dress Shop POS is listening on port '+(process.env.PORT||8787)))
+}
+if(require.main===module)start().catch(error=>{console.error(error.message);process.exit(1)})
+module.exports={createApp}

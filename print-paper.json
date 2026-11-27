@@ -1,0 +1,5 @@
+{
+ "58 mm":{"page":"58mm 200mm","width":"48mm","margin":"2mm"},
+ "80 mm":{"page":"80mm 200mm","width":"72mm","margin":"3mm"},
+ "A5":{"page":"A5","width":"132mm","margin":"8mm"}
+}
