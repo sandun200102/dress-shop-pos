@@ -1,3 +1,4 @@
+const {rawReceipt}=require('./raw-print.cjs')
 const escape = value => String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const cash = cents=>(cents/100).toFixed(2)
 function receiptLogoSvg({width,height,data}){
@@ -14,7 +15,10 @@ function receiptLogoSvg({width,height,data}){
  }
  return '<svg class="receipt-logo" width="'+width+'" height="'+height+'" viewBox="0 0 '+width+' '+height+'" aria-hidden="true"><path d="'+segments.join('')+'"/></svg>'
 }
-function formatReceipt(receipt,shop,logo=null,{page,width}=require('./print-paper.json')['58 mm']) {
+const defaultShop='KANDY DRESSPOINT'
+const defaultLogo=require('./receipt-logo.json')
+
+function formatReceipt(receipt,shop=defaultShop,logo=defaultLogo,{page,width}=require('./print-paper.json')['58 mm'],raw=false) {
  const columns=30
  const divider='-'.repeat(columns)
  const tidy=value=>String(value??'').replace(/[\u0000-\u001f\u007f\s]+/g,' ').trim()
@@ -33,8 +37,8 @@ function formatReceipt(receipt,shop,logo=null,{page,width}=require('./print-pape
  const center=line=>' '.repeat(Math.max(0,Math.floor((columns-Array.from(line).length)/2)))+line
  const pair=(label,amount)=>label+' '.repeat(Math.max(1,columns-Array.from(label).length-amount.length))+amount
  const amountRow=(label,value)=>pair(label,cash(value))
- const date=new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(receipt.created)).replace(',','')
- const shopLines=wrap(shop).map(center)
+ const date=new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Asia/Colombo'}).format(new Date(receipt.created)).replace(',','')
+ const shopLines=wrap(tidy(shop).toUpperCase()).map(center)
  const heading=[center(date)]
  const receiptNumber='RECEIPT #'+receipt.id
  const boxEdge='+'+'-'.repeat(columns-2)+'+'
@@ -65,6 +69,7 @@ function formatReceipt(receipt,shop,logo=null,{page,width}=require('./print-pape
  if(receipt.total>=0&&receipt.method!=='Card')tender.push(amountRow('Change',receipt.change))
  // A printed tear guide keeps the trailing feed from being trimmed as blank space.
  tender.push(divider,center('Thank You!'))
+ if(raw)return rawReceipt([...heading,'',...reference,'',...lines].join('\n'),{heading:shopLines.join('\n'),total,footer:tender.join('\n'),logo})
  const logoMarkup=logo?receiptLogoSvg(logo):''
  const block=rows=>escape(rows.join('\n'))
  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Receipt #${receipt.id}</title><style>
@@ -74,7 +79,7 @@ function formatReceipt(receipt,shop,logo=null,{page,width}=require('./print-pape
  .receipt {width:100%;max-width:${width};margin:0 auto;padding:2mm 1mm 3mm}
  pre {margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:7pt/1.35 "Courier New",monospace}
  .heading {font-weight:900}
- .receipt-logo {display:block;width:auto;height:auto;max-width:39mm;max-height:16mm;margin:0 auto 1mm}
+ .receipt-logo {display:block;width:auto;height:auto;max-width:39mm;max-height:15mm;margin:0 auto 3mm}
  </style></head><body><main class="receipt">${logoMarkup}<pre><strong class="heading">${block(shopLines)}</strong>
 ${block(heading)}
 
@@ -85,4 +90,4 @@ ${block(lines)}
 ${block(tender)}</pre></main></body></html>`
 }
 
-module.exports={formatReceipt,cash}
+module.exports={formatReceipt,cash,defaultShop,defaultLogo}

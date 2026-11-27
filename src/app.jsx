@@ -7,15 +7,22 @@ import {RegisterGate} from './sign-in.jsx'
 import {Admin} from './admin.jsx'
 import {Finance,HRM,GRN,StaffDesk,previewHtml,printReport} from './business.jsx'
 import {PrintSettings,readPrintSettings,savePrintSettings} from './print-settings.jsx'
+import {showReceiptImage} from './receipt-image.js'
+import {printReceiptHtml} from './print-receipt.js'
 import {ReceiptBrand} from './receipt-brand.jsx'
 import {ThemeButton,TouchKeyboard} from './touch.jsx'
 import {Icon,Overview,Stock,Summary,Swatch,dateBounds,dayKey,shiftDay} from './workspace.jsx'
 
-const rpc = async (name,data) => {
+const rpc = async (name,data,{direct=false}={}) => {
  const profile=name==='print'?readPrintSettings().checkout:null
- const result = await fetch('/api/pos',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,data:profile?{id:data,paper:profile.paper}:data})}).then(response=>response.json())
+ const result = await fetch('/api/pos',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,data:profile?{id:data,paper:profile.paper,bridge:direct&&profile.bridge&&!profile.image}:data})}).then(response=>response.json())
  if (result.error) throw Error(result.error)
- if(name==='print'&&result.value?.html){previewHtml(result.value.html,'Print receipt',profile);return true}
+ if(name==='print'&&result.value?.html){
+  if(profile.image){await showReceiptImage(result.value.html,data);return {image:true}}
+  if(direct)await printReceiptHtml(result.value.html)
+  else previewHtml(result.value.html,'Print receipt',profile)
+  return true
+ }
  if(name==='exportSales'&&result.value){
   const url=URL.createObjectURL(new Blob([result.value.content],{type:'text/csv;charset=utf-8'}))
   const link=document.createElement('a')
@@ -77,7 +84,8 @@ function App({account,logout,theme,toggleTheme}) {
  const heldKey=isAdmin?'dress-shop-held':'dress-shop-held:'+account.username.toLowerCase()
  const [profiles,setProfiles]=useState(readPrintSettings)
  function changePrintProfile(type,key,value){
-  const next={...profiles,[type]:{...profiles[type],[key]:value}}
+  const patch=key==='method'?{image:value==='image',bridge:value==='bridge'}:{[key]:value}
+  const next={...profiles,[type]:{...profiles[type],...patch}}
   savePrintSettings(next)
   setProfiles(next)
  }
@@ -340,9 +348,10 @@ function App({account,logout,theme,toggleTheme}) {
     try{persistHeld(held.filter(entry=>entry.id!==loadedHold))}catch{notify('Receipt #'+next.id+' saved. The held sale could not be cleared.',true);return}
    }
    const warnings=[]
-   if(print)try{await rpc('print',next.id)}catch(error){warnings.push('Could not open print preview: '+error.message)}
+   let queued=false
+   if(print)try{queued=(await rpc('print',next.id,{direct:true}))?.queued===true}catch(error){warnings.push('Printing could not start: '+error.message)}
    try{await inventory()}catch{warnings.push('Could not refresh inventory.')}
-   notify(['Receipt #'+next.id+' saved.',...warnings].join(' '),warnings.length>0)
+   notify(['Receipt #'+next.id+' saved.'+(queued?' Queued for Windows printer.':''),...warnings].join(' '),warnings.length>0)
    scanRef.current?.focus()
   })
  }
@@ -356,7 +365,7 @@ function App({account,logout,theme,toggleTheme}) {
    setCart([]);setReturns({});setPaid('');setCard('');setDiscount('');setOriginal(source);setMethod(source.method==='Split'?'Cash':source.method)
   })
  }
- const printReceipt=()=>run(async()=>{await rpc('print',receipt.id);notify('Receipt preview opened.')})
+ const printReceipt=()=>run(async()=>{const result=await rpc('print',receipt.id,{direct:true});notify(result?.queued?'Queued for Windows printer.':result?.image?'Receipt image ready.':'Print dialog opened.')})
 
  return <div className="shell">
   <aside>

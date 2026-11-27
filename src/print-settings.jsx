@@ -10,7 +10,7 @@ export function readPrintSettings(){
  return Object.fromEntries(Object.entries(defaults).map(([type,defaultPaper])=>{
   const profile=saved[type]
   const paper=Object.hasOwn(paperOptions,profile?.paper)?profile.paper:type!=='checkout'&&Object.hasOwn(paperOptions,previous)?previous:defaultPaper
-  return [type,{paper,printer:typeof profile?.printer==='string'?profile.printer:''}]
+  return [type,{paper,bridge:type==='checkout'&&profile?.bridge===true,image:type==='checkout'&&profile?.image===true,printer:typeof profile?.printer==='string'?profile.printer:''}]
  }))
 }
 export function savePrintSettings(settings){localStorage.setItem(key,JSON.stringify(settings))}
@@ -28,6 +28,13 @@ export function PrintSettings({profiles,onChange}){
     <label>Preferred printer<input list="pos-print-printers" value={profiles[type].printer} maxLength={100} placeholder="Printer name shown in the print dialog" onChange={e=>onChange(type,'printer',e.target.value)}/></label>
     <label>Paper size<select value={profiles[type].paper} onChange={e=>onChange(type,'paper',e.target.value)}>{Object.keys(paperOptions).map(paper=><option key={paper}>{paper}</option>)}</select></label>
    </div>
+   {type==='checkout'&&<label>Checkout print method
+    <select value={profiles.checkout.image?'image':profiles.checkout.bridge?'bridge':'browser'} onChange={e=>onChange('checkout','method',e.target.value)}>
+     <option value="browser">Browser printing</option>
+     <option value="bridge">Windows Print Bridge</option>
+     <option value="image">POS-PrinterV1.0 — receipt image</option>
+    </select>
+   </label>}
   </fieldset>)}
  </section>
 }
