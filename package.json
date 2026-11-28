@@ -1,1 +1,53 @@
-{"name":"dress-shop-pos-supabase","private":true,"version":"2.0.0","engines":{"node":">=22"},"scripts":{"build":"vite build","start":"node --env-file-if-exists=.env server.cjs","dev":"npm run build && npm start","import:sqlite":"node --env-file-if-exists=.env import-sqlite.cjs","print:kiosk":"node --env-file-if-exists=.env print-kiosk.cjs","print:bridge":"node --env-file-if-exists=.env print-bridge-worker.cjs"},"dependencies":{"express":"^5.1.0","jsbarcode":"^3.12.1","pg":"^8.16.3","react":"^19.1.0","react-dom":"^19.1.0"},"devDependencies":{"vite":"^7.0.0"}}
+{
+  "name": "dress-shop-pos-supabase",
+  "private": true,
+  "version": "2.0.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "vite build",
+    "start": "node --env-file-if-exists=.env server.cjs",
+    "dev": "npm run build && npm start",
+    "import:sqlite": "node --env-file-if-exists=.env import-sqlite.cjs",
+    "desktop": "npm run build && electron .",
+    "desktop:win": "npm run build && electron-builder --win nsis --x64",
+    "test:offline": "node --test offline.test.cjs"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "jsbarcode": "^3.12.1",
+    "pg": "^8.16.3",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "vite": "^7.0.0",
+    "electron": "^37.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "main": "desktop.cjs",
+  "build": {
+    "appId": "lk.dressshop.pos",
+    "productName": "Dress Shop POS",
+    "asar": true,
+    "files": [
+      "dist/**/*",
+      "desktop.cjs",
+      "offline.cjs",
+      "receipt.cjs",
+      "print-paper.json",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "directories": {
+      "output": "release"
+    }
+  }
+}

@@ -37,7 +37,7 @@ Use the actual folder containing `shop.sqlite`, optionally with `register-accoun
 
 ## Checkout and 58 mm receipts
 
-**Save & print** records the sale and opens the browser print dialog directly. **Print receipt** on the saved checkout bill does the same. Choose the printer's 58 mm roll format in the print dialog or driver. For a USB/Bluetooth printer installed on the Windows PC, open the same hosted app on that PC and use **Sales → Reprint**. The hosted service does not send raw commands to a local Windows printer and cannot make an unsupported printer appear on an iPad. Receipt logos are still set from **Super Admin → Receipt branding**.
+**Save & print** records the sale and opens the receipt. Use **Print receipt** in the preview to print from the browser through a printer available to that device. Choose the printer's 58 mm roll format in the print dialog or driver. For a USB/Bluetooth printer installed on the Windows PC, open the same hosted app on that PC and use **Sales → Reprint**. The hosted service does not send raw commands to a local Windows printer and cannot make an unsupported printer appear on an iPad. Receipt logos are still set from **Super Admin → Receipt branding**.
 
 Use the Supabase dashboard or a database dump for production backups. Desktop backup and restore controls are not used in this edition.
 
@@ -50,26 +50,3 @@ Run `business.sql` in Supabase SQL Editor after `schema.sql`. If you already use
 - **GRN** receives existing stock variants, records supplier references and unit costs, and increases stock on save. Choose **Cash**, **Credit**, or **Mixed (Cash + Credit)**. Mixed allows any partial cash amount. Open the GRN later to record supplier payments against the remaining balance or print the note.
 - **Sales**, **Finance**, **Salary** and **GRN** reports can print in **58 mm**, **80 mm** or **A5**. Set paper size and preferred printer names under **Print Settings**. Choices are remembered per browser and shown on the print preview. Select the physical printer and confirm the paper size in the browser print dialog.
 - Super Admin can grant staff **Finance**, **HRM** or **GRN** permissions under **Users & permissions**.
-
-## Windows checkout direct printing
-
-1. In Windows, set your receipt printer as the default and set its paper size to the roll used at checkout (for example 58 mm). Turn off Windows automatic default-printer management if it keeps changing the printer.
-2. Start the POS server as usual. For a hosted app add `POS_KIOSK_URL=https://your-pos.example.com` in the cashier PC's local `.env` beside the launcher. For a local POS, the launcher uses localhost and the configured port.
-3. Double-click `Open-POS-Direct-Print.cmd` or run `npm run print:kiosk` on the Windows cashier PC. Sign in to the dedicated POS Chrome window. On a fresh profile Chrome uses its default print destination; confirm with one test receipt. Use this launcher each time to keep kiosk printing enabled.
-4. Choose the matching paper in **Print Settings → Checkout bill**, and click **Save & print**. Chrome's kiosk mode submits the print job without a confirmation click. The saved preferred printer name is a reminder; printer routing comes from the cashier PC's print destination. Printing other pages from this dedicated window also uses Chrome kiosk printing. For reports that need manual printer selection, use the regular browser window.
-
-The launcher works with Windows Chrome. iPad printing still uses the normal print dialog. Printer spool and paper output should be confirmed on the actual cashier PC.
-
-## iPad direct printing through Windows Print Bridge
-
-The iPad browser queues receipts. A Windows PC connected to a 58 mm or 80 mm ESC/POS printer sends them to its Windows printer queue. This supports one receipt printer per POS deployment. The Windows PC and bridge process must stay online. The bridge does not print to a printer paired only to the iPad.
-
-1. Run `print-bridge.sql` in Supabase SQL Editor. For a new setup, run it after `schema.sql`.
-2. Generate a random secret on a trusted computer: `node -p "require('node:crypto').randomBytes(32).toString('hex')"`. Set `POS_PRINT_BRIDGE_KEY` to that value in the server environment and restart or redeploy.
-3. On the Windows PC, ensure the printer queue prints successfully. In the project folder on that PC, configure its local `.env` with the same `POS_PRINT_BRIDGE_KEY`, the exact Windows queue name in `POS_PRINT_BRIDGE_PRINTER`, and the hosted HTTPS POS URL in `POS_PRINT_BRIDGE_URL`. When the server runs on the same PC, you can use `http://localhost:8787`. A separate Windows worker only needs these three values.
-4. On Windows run `npm run print:bridge` and leave the terminal open. On the iPad, open the POS and go to **Print Settings → Checkout bill**, select 58 mm or 80 mm, and enable **Use Windows Print Bridge for automatic receipt printing**.
-5. **Save & print** from iPad now queues the receipt without opening a browser print dialog. Check the worker terminal and the Windows queue if it doesn't appear. A job is not automatically resent if delivery is uncertain, to avoid printing a duplicate. **Print receipt** on the last saved Checkout bill queues a reprint. Disable the setting to return to browser printing.
-
-Keep the bridge key private. The browser never receives the key. Use HTTPS for a hosted worker connection. ESC/POS text is rendered using basic ASCII; the receipt logo uses raster graphics where supported by the printer.
-
-For a Bluetooth POS-5805 that already prints from **POS-PrinterV1.0** on iPad, choose **Print Settings → Checkout bill → Checkout print method → POS-PrinterV1.0 — receipt image**. Save and print opens a 384-pixel PNG. Touch and hold the preview to save it to Photos, then use **Print Image** in the printer app and select the photo. This workflow uses the printer app and does not require a Windows PC to relay the print job.

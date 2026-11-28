@@ -37,7 +37,7 @@ function open(pool) {
   }catch(error){await client.query('ROLLBACK');throw error}
   finally{client.release()}
  }
- function addSale(data, original = null, returnedItems = []) {
+ function addSale(data, original = null, returnedItems = [], created = null) {
   return transaction(async () => {
    if (!/^[a-f0-9-]{36}$/i.test(data.token)) throw Error('Invalid checkout reference.')
    const existing = await one('SELECT id FROM sales WHERE token=?',data.token)
@@ -89,7 +89,7 @@ function open(pool) {
    } else if (data.method==='Cash' && total>=0) {
     paid=amount(data.paid,total,1e13)
    }
-   const {id}=await one('INSERT INTO sales(id,token,created,total,discount,paid,method,original,card_amount) VALUES((SELECT COALESCE(MAX(id),0)+1 FROM sales),?,now(),?,?,?,?,?,?) RETURNING id',data.token,total,discount,paid,data.method,original,card)
+   const {id}=await one('INSERT INTO sales(id,token,created,total,discount,paid,method,original,card_amount) VALUES((SELECT COALESCE(MAX(id),0)+1 FROM sales),?,COALESCE(?::timestamptz,now()),?,?,?,?,?,?) RETURNING id',data.token,created,total,discount,paid,data.method,original,card)
    for(const item of entries.values())await query('INSERT INTO lines VALUES(?,?,?,?,?,?,?,?)',id,item.product,item.name,item.size,item.color,item.qty,item.price,item.line_total??item.qty*item.price)
    return receipt(id)
   })

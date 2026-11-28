@@ -7,22 +7,15 @@ import {RegisterGate} from './sign-in.jsx'
 import {Admin} from './admin.jsx'
 import {Finance,HRM,GRN,StaffDesk,previewHtml,printReport} from './business.jsx'
 import {PrintSettings,readPrintSettings,savePrintSettings} from './print-settings.jsx'
-import {showReceiptImage} from './receipt-image.js'
-import {printReceiptHtml} from './print-receipt.js'
 import {ReceiptBrand} from './receipt-brand.jsx'
 import {ThemeButton,TouchKeyboard} from './touch.jsx'
 import {Icon,Overview,Stock,Summary,Swatch,dateBounds,dayKey,shiftDay} from './workspace.jsx'
 
-const rpc = async (name,data,{direct=false}={}) => {
+const rpc = async (name,data) => {
  const profile=name==='print'?readPrintSettings().checkout:null
- const result = await fetch('/api/pos',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,data:profile?{id:data,paper:profile.paper,bridge:direct&&profile.bridge&&!profile.image}:data})}).then(response=>response.json())
+ const result = await fetch('/api/pos',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,data:profile?{id:data,paper:profile.paper}:data})}).then(response=>response.json())
  if (result.error) throw Error(result.error)
- if(name==='print'&&result.value?.html){
-  if(profile.image){await showReceiptImage(result.value.html,data);return {image:true}}
-  if(direct)await printReceiptHtml(result.value.html)
-  else previewHtml(result.value.html,'Print receipt',profile)
-  return true
- }
+ if(name==='print'&&result.value?.html){previewHtml(result.value.html,'Print receipt',profile);return true}
  if(name==='exportSales'&&result.value){
   const url=URL.createObjectURL(new Blob([result.value.content],{type:'text/csv;charset=utf-8'}))
   const link=document.createElement('a')
@@ -77,6 +70,13 @@ function RegisterClock(){
  </time>
 }
 
+const desktopMode=new URLSearchParams(location.search).has('desktop')
+function HybridStatus(){
+ const [status,setStatus]=useState(null)
+ useEffect(()=>{if(!desktopMode)return;const refresh=()=>rpc('hybridStatus').then(setStatus).catch(()=>{});refresh();const timer=setInterval(refresh,3000);return()=>clearInterval(timer)},[])
+ if(!desktopMode)return <div className="local"><span/> Web register <small>Cloud POS</small></div>
+ return <div className="local" role="status"><span/> {status?.online?'Cloud reachable':'Offline / connecting'} <small>Pending sales: {status?.pending??'…'}</small>{status?.issue&&<small>{status.issue}</small>}{status?.conflicts?.map(c=><small key={c.token}>{c.token}: {c.error}</small>)}</div>
+}
 function App({account,logout,theme,toggleTheme}) {
  const can=permission=>account.permissions.includes(permission)
  const isAdmin=account.role==='superAdmin'
@@ -84,12 +84,11 @@ function App({account,logout,theme,toggleTheme}) {
  const heldKey=isAdmin?'dress-shop-held':'dress-shop-held:'+account.username.toLowerCase()
  const [profiles,setProfiles]=useState(readPrintSettings)
  function changePrintProfile(type,key,value){
-  const patch=key==='method'?{image:value==='image',bridge:value==='bridge'}:{[key]:value}
-  const next={...profiles,[type]:{...profiles[type],...patch}}
+  const next={...profiles,[type]:{...profiles[type],[key]:value}}
   savePrintSettings(next)
   setProfiles(next)
  }
- const [tab,setTab]=useState(isAdmin?'Super Admin':visibleTabs[0][0])
+ const [tab,setTab]=useState(desktopMode&&can('checkout')?'Checkout':isAdmin?'Super Admin':visibleTabs[0][0])
  const [products,setProducts]=useState([])
  const [cart,setCart]=useState([])
  const [barcode,setBarcode]=useState('')
@@ -348,10 +347,9 @@ function App({account,logout,theme,toggleTheme}) {
     try{persistHeld(held.filter(entry=>entry.id!==loadedHold))}catch{notify('Receipt #'+next.id+' saved. The held sale could not be cleared.',true);return}
    }
    const warnings=[]
-   let queued=false
-   if(print)try{queued=(await rpc('print',next.id,{direct:true}))?.queued===true}catch(error){warnings.push('Printing could not start: '+error.message)}
+   if(print)try{await rpc('print',next.id)}catch(error){warnings.push('Could not open print preview: '+error.message)}
    try{await inventory()}catch{warnings.push('Could not refresh inventory.')}
-   notify(['Receipt #'+next.id+' saved.'+(queued?' Queued for Windows printer.':''),...warnings].join(' '),warnings.length>0)
+   notify(['Receipt #'+next.id+' saved.',...warnings].join(' '),warnings.length>0)
    scanRef.current?.focus()
   })
  }
@@ -365,13 +363,13 @@ function App({account,logout,theme,toggleTheme}) {
    setCart([]);setReturns({});setPaid('');setCard('');setDiscount('');setOriginal(source);setMethod(source.method==='Split'?'Cash':source.method)
   })
  }
- const printReceipt=()=>run(async()=>{const result=await rpc('print',receipt.id,{direct:true});notify(result?.queued?'Queued for Windows printer.':result?.image?'Receipt image ready.':'Print dialog opened.')})
+ const printReceipt=()=>run(async()=>{await rpc('print',receipt.id);notify('Receipt preview opened.')})
 
  return <div className="shell">
   <aside>
    <div className="brand"><b><Icon name="shirt" size={22}/></b><span>{settings.shop}<small>Retail POS</small></span></div>
    <nav>{visibleTabs.map(([name,icon])=><button key={name} aria-current={tab===name?'page':undefined} className={tab===name?'selected':''} onClick={()=>go(name)}><Icon name={icon}/>{name}</button>)}</nav>
-   <div className="side-foot"><div className="register-session"><span>{account.username}</span><button disabled={working} onClick={signOut}>Sign out</button></div><div className="local"><span/> Cloud register <small>Supabase connected</small></div></div>
+   <div className="side-foot"><div className="register-session"><span>{account.username}</span><button disabled={working} onClick={signOut}>Sign out</button></div><HybridStatus/></div>
   </aside>
   <main>
    <header><div><p className="welcome">Welcome, <strong>{account.username}</strong></p><h1>{tab==='Sales'?'Sales history':tab}</h1></div><div className="header-tools"><RegisterClock/><ThemeButton theme={theme} toggleTheme={toggleTheme}/></div></header>

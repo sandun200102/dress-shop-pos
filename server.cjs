@@ -6,8 +6,7 @@ const {business,permissions:businessPermissions}=require('./business.cjs')
 const {open}=require('./db.cjs')
 const {localAuth}=require('./auth.cjs')
 const paperOptions=require('./print-paper.json')
-const {printBridge}=require('./print-bridge.cjs')
-const {formatReceipt,cash,defaultShop,defaultLogo}=require('./receipt.cjs')
+const {formatReceipt,cash}=require('./receipt.cjs')
 
 types.setTypeParser(20,input=>{
  const value=Number(input)
@@ -15,7 +14,7 @@ types.setTypeParser(20,input=>{
  return value
 })
 
-async function createApp(pool,{origin,username,password,bridgeKey}={}){
+async function createApp(pool,{origin,username,password}={}){
  const auth=await localAuth(pool)
  if(!auth.status().configured){
   if(!username||!password)throw Error('Set POS_ADMIN_USERNAME and POS_ADMIN_PASSWORD for the first launch.')
@@ -23,7 +22,6 @@ async function createApp(pool,{origin,username,password,bridgeKey}={}){
  }
  const db=open(pool)
  const app=express()
- const queuePrint=printBridge(app,pool,bridgeKey)
  app.disable('x-powered-by')
  const sessions=new Map()
  const ttl=8*60*60*1000
@@ -34,7 +32,7 @@ async function createApp(pool,{origin,username,password,bridgeKey}={}){
   ...businessPermissions,
   authStatus:'public',login:'public',logout:'session',registerInfo:'session',changePassword:'session',
   listUsers:'superAdmin',addUser:'superAdmin',saveAccess:'superAdmin',resetPassword:'superAdmin',saveReceiptLogo:'superAdmin',
-  products:['checkout','inventory','overview'],variantOptions:'inventory',addVariantOption:'inventory',saveProduct:'inventory',
+  offlineSnapshot:'checkout',offlineCheckout:'checkout',products:['checkout','inventory','overview'],variantOptions:'inventory',addVariantOption:'inventory',saveProduct:'inventory',
   scan:'checkout',checkout:'checkout',returnSale:[['checkout','returns']],receipt:[['checkout','returns'],'sales','overview'],
   report:['sales','overview'],exportSales:[['sales','exportSales']],print:['checkout','returns','sales'],saveSettings:'settings'
  }
@@ -63,7 +61,9 @@ async function createApp(pool,{origin,username,password,bridgeKey}={}){
   ...business(pool,auth),
   authStatus:()=>auth.status(),login:auth.login,logout:auth.logout,changePassword:auth.changePassword,
   listUsers:auth.listUsers,addUser:auth.addUser,saveAccess:auth.saveAccess,resetPassword:auth.resetPassword,
-  registerInfo:async()=>{const data=await settings();return {shop:data.shop||defaultShop,threshold:data.threshold??2,logoSet:!!(data.receiptLogo===undefined?defaultLogo:data.receiptLogo)}},
+  registerInfo:async()=>{const data=await settings();return {shop:data.shop||'Dress Shop',threshold:data.threshold??2,logoSet:!!data.receiptLogo}},
+  offlineSnapshot:async()=>({products:await db.products(),settings:await settings()}),
+  offlineCheckout:async(data,client)=>{const t=Date.parse(data.offlineCreated);if(!Number.isFinite(t)||t>Date.now()+300000||t<Date.now()-30*86400000)throw Error('Offline sale timestamp requires administrator review.');return issue(await db.checkout(data,null,[],new Date(t).toISOString()),client)},
   products:db.products,variantOptions:db.variantOptions,addVariantOption:db.addVariantOption,saveProduct:db.saveProduct,
   scan:db.scan,checkout:async(data,client)=>issue(await db.checkout(data),client),
   returnSale:async(data,client)=>issue(await db.returnSale(data),client),
@@ -90,7 +90,7 @@ async function createApp(pool,{origin,username,password,bridgeKey}={}){
   saveSettings(data){
    const threshold=Number(data.threshold)
    if(!Number.isInteger(threshold)||threshold<0||threshold>10000)throw Error('Enter a stock alert level from 0 to 10000.')
-   return patchSettings({shop:String(data.shop??'').trim().slice(0,80)||defaultShop,threshold})
+   return patchSettings({shop:String(data.shop??'').trim().slice(0,80)||'Dress Shop',threshold})
   },
   saveReceiptLogo(logo){
    if(logo!==null){
@@ -103,17 +103,11 @@ async function createApp(pool,{origin,username,password,bridgeKey}={}){
    return patchSettings({receiptLogo:logo})
   },
   async print(input,client){
-   const {id,paper,bridge}=typeof input==='number'?{id:input,paper:'58 mm'}:input??{}
+   const {id,paper}=typeof input==='number'?{id:input,paper:'58 mm'}:input??{}
    if(!Number.isSafeInteger(id)||id<1||!Object.hasOwn(paperOptions,paper))throw Error('Select a valid receipt and paper size.')
    if(!auth.allows('sales')&&!client.issued.has(id))throw Error('You can print receipts completed in this session.')
    const data=await settings()
-   const receipt=await db.receipt(id)
-   if(bridge===true){
-    if(paper==='A5')throw Error('Windows Print Bridge supports 58 mm or 80 mm ESC/POS receipt paper.')
-    await queuePrint(id,formatReceipt(receipt,data.shop||defaultShop,data.receiptLogo,paperOptions[paper],true))
-    return {queued:true}
-   }
-   return {html:formatReceipt(receipt,data.shop||defaultShop,data.receiptLogo,paperOptions[paper])}
+   return {html:formatReceipt(await db.receipt(id),data.shop||'Dress Shop',data.receiptLogo,paperOptions[paper])}
   }
  }
  app.use((req,res,next)=>{
@@ -164,7 +158,7 @@ async function start(){
  if(process.env.NODE_ENV==='production'&&!origin?.startsWith('https://'))throw Error('Set APP_ORIGIN to the public HTTPS web address.')
  const pool=new Pool({connectionString:process.env.DATABASE_URL,max:5})
  pool.on('error',error=>console.error('Database pool error:',error.code??error.name))
- const app=await createApp(pool,{origin,username:process.env.POS_ADMIN_USERNAME,password:process.env.POS_ADMIN_PASSWORD,bridgeKey:process.env.POS_PRINT_BRIDGE_KEY})
+ const app=await createApp(pool,{origin,username:process.env.POS_ADMIN_USERNAME,password:process.env.POS_ADMIN_PASSWORD})
  app.listen(Number(process.env.PORT||8787),'0.0.0.0',()=>console.log('Dress Shop POS is listening on port '+(process.env.PORT||8787)))
 }
 if(require.main===module)start().catch(error=>{console.error(error.message);process.exit(1)})
