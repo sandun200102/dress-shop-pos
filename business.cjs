@@ -39,7 +39,7 @@ function business(pool,auth){
   if(typeof value!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value))throw Error('Refresh the form and try again.')
   return value
  }
- const grnRows=async bounds=>rows(`SELECT g.id,g.day::text,g.supplier,g.invoice,g.total,g.method,g.actor,
+ const grnRows=async bounds=>rows(`SELECT g.id,g.day::text,g.supplier,g.supplier_id,g.invoice,g.total,g.method,g.actor,
  COALESCE(p.amount,0)::bigint AS paid,(g.total-COALESCE(p.amount,0))::bigint AS balance
  FROM grns g LEFT JOIN (SELECT grn,SUM(amount) amount FROM grn_payments GROUP BY grn) p ON p.grn=g.id
  WHERE ${bounds.length===1?'g.id=$1':'g.day BETWEEN $1 AND $2'} ORDER BY g.id DESC`,bounds)
@@ -47,12 +47,13 @@ function business(pool,auth){
   getFinance:data=>rows(`SELECT day::text,kind,category,note,amount FROM (
    SELECT day,kind,category,note,amount FROM cash_entries WHERE day BETWEEN $1 AND $2
    UNION ALL SELECT (created AT TIME ZONE 'Asia/Colombo')::date,CASE WHEN total>=0 THEN 'Income' ELSE 'Expense' END,
-    'POS sales', 'Receipt #'||id, abs(total) FROM sales WHERE (created AT TIME ZONE 'Asia/Colombo')::date BETWEEN $1 AND $2
+    'POS sales', 'Receipt #'||id, abs(total) FROM sales WHERE deleted_at IS NULL AND (created AT TIME ZONE 'Asia/Colombo')::date BETWEEN $1 AND $2
    UNION ALL SELECT paid_on,'Expense','Salary','Payroll #'||id,base+bonus-deduction FROM payroll WHERE paid_on BETWEEN $1 AND $2
    UNION ALL SELECT day,'Expense','GRN payment','GRN #'||grn,amount FROM grn_payments WHERE day BETWEEN $1 AND $2
   ) entry ORDER BY day DESC,category,note`,range(data)),
   addCashEntry:async data=>{
    if(!['Income','Expense'].includes(data.kind))throw Error('Choose Income or Expense.')
+   if(!(await rows('SELECT 1 FROM finance_categories WHERE kind=$1 AND name=$2 AND active',[data.kind,data.category])).length)throw Error('Select an active category.')
    await rows('INSERT INTO cash_entries(day,kind,category,note,amount,actor) VALUES($1,$2,$3,$4,$5,$6)',[date(data.day),data.kind,text(data.category,60),text(data.note,180,false),amount(data.amount),actor()])
   },
   getStaff:()=>rows('SELECT id,name,login,title,phone,joined::text,base_salary,active FROM employees ORDER BY name,id'),
@@ -99,7 +100,7 @@ function business(pool,auth){
    const {rows:[previous]}=await client.query('SELECT id,actor FROM grns WHERE token=$1',[key])
    if(previous){if(previous.actor!==actor())throw Error('Invalid GRN reference.');return previous.id}
    const day=date(data.day)
-   const supplier=text(data.supplier,100),invoice=text(data.invoice,80,false)
+   const supplierId=id(data.supplierId);const {rows:[supplierRow]}=await client.query('SELECT name FROM suppliers WHERE id=$1 AND active',[supplierId]);if(!supplierRow)throw Error('Select an active supplier.');const supplier=supplierRow.name,invoice=text(data.invoice,80,false)
    const paid=amount(data.paid,0)
    if(!Array.isArray(data.items)||!data.items.length||data.items.length>100)throw Error('Enter one to 100 GRN items.')
    const seen=new Set()
@@ -113,11 +114,12 @@ function business(pool,auth){
    const total=amount(items.reduce((sum,line)=>sum+line.qty*line.cost,0))
    const valid={Cash:paid===total,Credit:paid===0,Mixed:paid>0&&paid<total}
    if(!Object.hasOwn(valid,data.method)||!valid[data.method])throw Error('Cash must pay the full amount, Credit must pay zero, and Mixed needs a partial payment.')
-   const {rows:[grn]}=await client.query('INSERT INTO grns(day,supplier,invoice,total,method,actor,token) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id',[day,supplier,invoice,total,data.method,actor(),key])
+   const {rows:[grn]}=await client.query('INSERT INTO grns(day,supplier,invoice,total,method,actor,token,supplier_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id',[day,supplier,invoice,total,data.method,actor(),key,supplierId])
    for(const item of items){
     const {rows:[product]}=await client.query('UPDATE products SET stock=stock+$1 WHERE id=$2 AND stock+$1<=10000000 RETURNING name',[item.qty,item.product])
     if(!product)throw Error('Stock variant not found or stock limit exceeded.')
     await client.query('INSERT INTO grn_items(grn,product,name,qty,cost) VALUES($1,$2,$3,$4,$5)',[grn.id,item.product,product.name,item.qty,item.cost])
+    await client.query('INSERT INTO stock_batches(product,grn,supplier_id,unit_cost,remaining) VALUES($1,$2,$3,$4,$5)',[item.product,grn.id,supplierId,item.cost,item.qty])
    }
    if(paid)await client.query('INSERT INTO grn_payments(grn,day,amount) VALUES($1,$2,$3)',[grn.id,day,paid])
    return grn.id

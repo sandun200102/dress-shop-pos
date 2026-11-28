@@ -452,3 +452,4 @@ main button,nav button,main input,main select{min-height:44px}
  .shell>aside .local{display:none}
  .shell>main{padding:10px}
 }
+.shell.sidebar-hidden{grid-template-columns:minmax(0,1fr)}.shell.sidebar-hidden>aside{display:none}.shell.sidebar-hidden>main{grid-column:1}.nav-group{display:block;padding:8px 8px 2px;opacity:.7;font-size:11px;text-transform:uppercase;letter-spacing:.06em}.admin-columns{grid-template-columns:1fr}.admin-columns .permission-grid{grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}.admin-columns form.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}.admin-columns fieldset{grid-column:1/-1}.admin-columns form.form>button{align-self:end}.business-table{overflow:auto}

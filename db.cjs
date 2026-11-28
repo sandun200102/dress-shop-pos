@@ -59,7 +59,8 @@ function open(pool) {
     if (!row) throw Error('Variant not found.')
     if (expectedPrice !== undefined && row.price !== expectedPrice) throw Error('A variant price changed. Clear the cart and scan the items again.')
     await change(id,-qty)
-    entries.set(id,{product:id,name:row.name,size:row.size,color:row.color,price:row.price,qty})
+    const provenance=await one('SELECT gi.cost,g.supplier_id FROM grn_items gi JOIN grns g ON g.id=gi.grn WHERE gi.product=? AND g.day <= COALESCE(?::timestamptz,now())::date ORDER BY g.id DESC LIMIT 1',id,created)
+    entries.set(id,{product:id,name:row.name,size:row.size,color:row.color,price:row.price,qty,unit_cost:provenance?.cost??null,supplier_id:provenance?.supplier_id??null})
    }
    const manualItems=data.manualItems??[]
    if (!Array.isArray(manualItems)||manualItems.length>100) throw Error('Too many manual items.')
@@ -90,7 +91,19 @@ function open(pool) {
     paid=amount(data.paid,total,1e13)
    }
    const {id}=await one('INSERT INTO sales(id,token,created,total,discount,paid,method,original,card_amount) VALUES((SELECT COALESCE(MAX(id),0)+1 FROM sales),?,COALESCE(?::timestamptz,now()),?,?,?,?,?,?) RETURNING id',data.token,created,total,discount,paid,data.method,original,card)
-   for(const item of entries.values())await query('INSERT INTO lines VALUES(?,?,?,?,?,?,?,?)',id,item.product,item.name,item.size,item.color,item.qty,item.price,item.line_total??item.qty*item.price)
+   for(const item of entries.values())await query('INSERT INTO lines(sale,product,name,size,color,qty,price,line_total,unit_cost,supplier_id) VALUES(?,?,?,?,?,?,?,?,?,?)',id,item.product,item.name,item.size,item.color,item.qty,item.price,item.line_total??item.qty*item.price,item.unit_cost??null,item.supplier_id??null)
+   for(const item of entries.values()){
+    if(item.product<=0)continue
+    if(item.qty>0){
+     await query('INSERT INTO sale_batch_allocations(sale,product,batch,qty) SELECT ?,?,batch,qty FROM pos_take_fifo(?,?)',id,item.product,item.product,item.qty)
+    }else{
+     let remaining=-item.qty
+     const allocations=await all(`SELECT a.batch,a.qty+COALESCE((SELECT SUM(r.qty) FROM sale_batch_allocations r JOIN sales rs ON rs.id=r.sale WHERE rs.original=? AND r.product=a.product AND r.batch=a.batch),0)::bigint AS available FROM sale_batch_allocations a WHERE a.sale=? AND a.product=? ORDER BY a.id DESC`,original,original,item.product)
+     for(const a of allocations){const n=Math.min(remaining,a.available);if(n<=0)continue;if(!item.damaged)await query('UPDATE stock_batches SET remaining=remaining+? WHERE id=?',n,a.batch);await query('INSERT INTO sale_batch_allocations(sale,product,batch,qty) VALUES(?,?,?,?)',id,item.product,a.batch,-n);remaining-=n;if(!remaining)break}
+     if(remaining){const b=await one('INSERT INTO stock_batches(product,remaining) VALUES(?,?) RETURNING id',item.product,item.damaged?0:remaining);await query('INSERT INTO sale_batch_allocations(sale,product,batch,qty) VALUES(?,?,?,?)',id,item.product,b.id,-remaining)}
+     if(item.damaged){await query('UPDATE products SET stock=stock-? WHERE id=?',-item.qty,item.product);await query('INSERT INTO bad_items(product,qty,reason,actor,return_sale) VALUES(?,?,?,?,?)',item.product,-item.qty,'Damaged return','return checkout',id);}
+    }
+   }
    return receipt(id)
   })
  }
@@ -117,6 +130,7 @@ function open(pool) {
     if(data.id){
      if(!(await query('UPDATE products SET barcode=?,name=?,size=?,color=?,price=?,stock=? WHERE id=?',...fields,price,quantity,data.id)).rowCount)throw Error('Variant not found.')
     }else await query('INSERT INTO products(id,barcode,name,size,color,price,stock) VALUES((SELECT COALESCE(MAX(id),0)+1 FROM products WHERE id>0),?,?,?,?,?,?)',...fields,price,quantity)
+    await query('SELECT pos_reconcile_stock(id) FROM products WHERE barcode=?',fields[0])
     await insertOption('size',fields[2],normalizeOption(fields[2]))
     await insertOption('color',fields[3],normalizeOption(fields[3]))
    })
@@ -127,6 +141,7 @@ function open(pool) {
    const existing = await one('SELECT id FROM sales WHERE token=?',data.token)
    if (existing) return receipt(existing.id)
    const original = await receipt(data.original)
+   if(original.deleted_at||original.original)throw Error('Select an active original sale.')
    if (!data.returns.length) throw Error('Select at least one item to return.')
    const seen = new Set()
    const eligible = original.items.filter(item=>item.qty>0)
@@ -141,7 +156,7 @@ function open(pool) {
     allocations.set(item.product,next-allocated)
     allocated = next
    }
-   const returned = data.returns.map(({id,qty})=>{
+   const returned = data.returns.map(({id,qty,damaged})=>{
     if (seen.has(id)) throw Error('Duplicate return line.')
     seen.add(id)
     const item = eligible.find(item=>item.product===id)
@@ -151,14 +166,14 @@ function open(pool) {
     const allocation = allocations.get(id)
     const share = count => count * allocation / BigInt(item.qty)
     const refund = share(already+BigInt(qty))-share(already)
-    return {...item,qty:-qty,line_total:-Number(refund)}
+    return {...item,qty:-qty,line_total:-Number(refund),damaged:damaged===true}
    })
    return addSale({...data,discount:0}, original.id,returned)
    })
   },
   receipt,
   report(from,to) {
-   return all('SELECT id,created,total,method,original,'+cardExpression+' AS card_total,total-('+cardExpression+') AS cash_total FROM sales WHERE created>=? AND created<? ORDER BY id DESC',from,to)
+   return all('SELECT id,created,total,method,original,'+cardExpression+' AS card_total,total-('+cardExpression+') AS cash_total FROM sales WHERE deleted_at IS NULL AND created>=? AND created<? ORDER BY id DESC',from,to)
   }
  }
 }

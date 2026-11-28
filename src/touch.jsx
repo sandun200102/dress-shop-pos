@@ -10,7 +10,7 @@ function editable(element) {
 export function ThemeButton({theme,toggleTheme}) {
  return <button type="button" className="secondary theme-toggle" onClick={toggleTheme}>{theme==='dark'?'Light mode':'Dark mode'}</button>
 }
-export function TouchKeyboard({catalogRef,onAddCash,cashEnabled}={}) {
+export function TouchKeyboard({catalogRef,onAddCash,cashEnabled,preferences}={}) {
  const [field,setField]=useState(null)
  const [layout,setLayout]=useState('normal')
  const checkout=!!catalogRef
@@ -46,13 +46,13 @@ export function TouchKeyboard({catalogRef,onAddCash,cashEnabled}={}) {
   return ()=>{observer?.disconnect();window.removeEventListener('resize',align)}
  },[catalogRef])
  const target=field?.isConnected?field:null
- const visible=checkout?dockOpen:!!target
+ const visible=preferences?.mode==='closed'?false:preferences?.mode==='open'?true:checkout?dockOpen:!!target
  useEffect(()=>{
   document.documentElement.classList.toggle('keyboard-open',visible)
   document.documentElement.classList.toggle('checkout-keypad-open',checkout&&visible)
   return ()=>document.documentElement.classList.remove('keyboard-open','checkout-keypad-open')
  },[checkout,visible])
- if(!visible)return checkout?<button type="button" className="keypad-launch" style={dock} onClick={()=>setDockOpen(true)}>Show Keypad</button>:null
+ if(!visible)return checkout&&preferences?.mode!=='closed'?<button type="button" className="keypad-launch" style={dock} onClick={()=>setDockOpen(true)}>Show Keypad</button>:null
  const numeric=!target||numericTypes.includes(target.type)||['numeric','decimal'].includes(target.inputMode)
  const keys=numeric?['123','456','789',!target||target.inputMode==='decimal'?'0.':'0']:layout==='symbols'?symbols:alpha
  function update(key){
@@ -71,7 +71,7 @@ export function TouchKeyboard({catalogRef,onAddCash,cashEnabled}={}) {
   try{field.setSelectionRange(position+insert.length,position+insert.length)}catch{}
   if(layout==='shift')setLayout('normal')
  }
- return <section className={'touch-keyboard '+(numeric?'numeric':'')+(checkout?' checkout-keypad':'')} style={checkout?dock:undefined} aria-label="On-screen keyboard" onPointerDown={event=>event.preventDefault()}>
+ return <section className={'touch-keyboard '+(numeric?'numeric':'')+(checkout?' checkout-keypad':'')} style={preferences?{...(checkout?dock:{}),width:Math.max(200,Math.min(1200,preferences.width||500)),maxWidth:"100vw",height:Math.max(120,Math.min(700,preferences.height||300)),maxHeight:"70vh",overflow:"auto"}:checkout?dock:undefined} aria-label="On-screen keyboard" onPointerDown={event=>event.preventDefault()}>
   {checkout&&<div className="keypad-cash" role="group" aria-label="Add cash received">
    {[20,50,100,500,1000,5000].map(value=><button key={value} type="button" disabled={!cashEnabled} className="secondary" onClick={()=>onAddCash(value)}>+{value.toLocaleString('en-LK')}</button>)}
   </div>}

@@ -1,4 +1,5 @@
 const express=require('express')
+const {extensions,access:extensionAccess}=require('./extensions.cjs')
 const {Pool,types}=require('pg')
 const path=require('node:path')
 const {randomBytes}=require('node:crypto')
@@ -29,7 +30,7 @@ async function createApp(pool,{origin,username,password}={}){
  const secure=origin?.startsWith('https://')
  const root=path.join(__dirname,'dist')
  const access={
-  ...businessPermissions,
+  ...businessPermissions, ...extensionAccess,
   authStatus:'public',login:'public',logout:'session',registerInfo:'session',changePassword:'session',
   listUsers:'superAdmin',addUser:'superAdmin',saveAccess:'superAdmin',resetPassword:'superAdmin',saveReceiptLogo:'superAdmin',
   offlineSnapshot:'checkout',offlineCheckout:'checkout',products:['checkout','inventory','overview'],variantOptions:'inventory',addVariantOption:'inventory',saveProduct:'inventory',
@@ -58,7 +59,7 @@ async function createApp(pool,{origin,username,password}={}){
   return [new Date(end-7*day).toISOString(),new Date(end).toISOString()]
  }
  const handlers={
-  ...business(pool,auth),
+  ...business(pool,auth), ...extensions(pool,auth,db),
   authStatus:()=>auth.status(),login:auth.login,logout:auth.logout,changePassword:auth.changePassword,
   listUsers:auth.listUsers,addUser:auth.addUser,saveAccess:auth.saveAccess,resetPassword:auth.resetPassword,
   registerInfo:async()=>{const data=await settings();return {shop:data.shop||'Dress Shop',threshold:data.threshold??2,logoSet:!!data.receiptLogo}},
@@ -69,6 +70,7 @@ async function createApp(pool,{origin,username,password}={}){
   returnSale:async(data,client)=>issue(await db.returnSale(data),client),
   async receipt(id){
    const row=await db.receipt(id)
+   if(row.deleted_at&&!auth.allows('superAdmin'))throw Error('Receipt not found.')
    if(!auth.allows('sales')&&!(auth.allows('checkout')&&auth.allows('returns'))){
     const [from,to]=overviewBounds()
     const created=new Date(row.created).toISOString()
@@ -106,8 +108,9 @@ async function createApp(pool,{origin,username,password}={}){
    const {id,paper}=typeof input==='number'?{id:input,paper:'58 mm'}:input??{}
    if(!Number.isSafeInteger(id)||id<1||!Object.hasOwn(paperOptions,paper))throw Error('Select a valid receipt and paper size.')
    if(!auth.allows('sales')&&!client.issued.has(id))throw Error('You can print receipts completed in this session.')
+   const row=await db.receipt(id);if(row.deleted_at)throw Error('Deleted bills are view only.')
    const data=await settings()
-   return {html:formatReceipt(await db.receipt(id),data.shop||'Dress Shop',data.receiptLogo,paperOptions[paper])}
+   return {html:formatReceipt(row,data.shop||'Dress Shop',data.receiptLogo,paperOptions[paper])}
   }
  }
  app.use((req,res,next)=>{

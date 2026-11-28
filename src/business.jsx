@@ -98,30 +98,23 @@ function saveForm(event,run,save){
  const data=fields(event)
  run(()=>save(data,form))
 }
-export function Finance({rpc,run,working,notify,shop,profile}){
- const report=useRange(rpc,'getFinance')
- const income=report.rows.filter(row=>row.kind==='Income').reduce((sum,row)=>sum+row.amount,0)
- const expense=report.rows.filter(row=>row.kind==='Expense').reduce((sum,row)=>sum+row.amount,0)
- const columns=['Date','Type','Category','Reference','Amount']
- const records=report.rows.map(row=>[row.day,row.kind,row.category,row.note,format(row.amount)])
- const summary=['Income '+format(income),'Expenses '+format(expense),'Net '+format(income-expense)]
- return <>
-  <section className="card"><h2>Record income or expense</h2>
-   <form className="business-fields" onSubmit={e=>saveForm(e,run,async(data,form)=>{await rpc('addCashEntry',{...data,amount:cents(data.amount)});form.reset();await report.reload();notify('Entry saved.')})}>
-    <label>Date<input name="day" type="date" required defaultValue={dayKey()}/></label>
-    <label>Type<select name="kind"><option>Income</option><option>Expense</option></select></label>
-    <label>Category<input name="category" maxLength={60} required placeholder="e.g. Rent"/></label>
-    <label>Amount (Rs.)<input name="amount" inputMode="decimal" required/></label>
-    <label>Reference or note<input name="note" maxLength={180}/></label>
-    <button disabled={working}>Save entry</button>
-   </form>
-  </section>
-  <section className="card"><ReportHeader title="Income & expense report" report={report} print={()=>printReport({shop,title:'Income & expense report',subtitle:report.from+' to '+report.to,columns,records,summary,profile})}/>
-   <div className="business-totals">{summary.map(item=><strong key={item}>{item}</strong>)}</div>
-   <p className="muted">Includes net POS transactions, paid payroll and supplier payments. Credit balances appear in GRN reports.</p>
-   <Table columns={columns} rows={records}/>
-  </section>
- </>
+export function Finance({rpc,run,working,notify,shop,profile,isAdmin}){
+ const [section,setSection]=useState('Income'),[categories,setCategories]=useState([]),[category,setCategory]=useState('')
+ const report=useRange(rpc,'getFinance'),profit=useRange(rpc,'profit'),[operating,setOperating]=useState(null)
+ useEffect(()=>{let active=true;setOperating(null);rpc('operatingCosts',{from:profit.from,to:profit.to}).then(r=>{if(active)setOperating(r[0])}).catch(()=>{});return()=>{active=false}},[profit.from,profit.to,profit.rows])
+ const load=()=>rpc('categories').then(setCategories)
+ useEffect(()=>{load().catch(e=>notify(e.message,true))},[])
+ const options=categories.filter(c=>c.kind===section)
+ const records=report.rows.filter(r=>r.kind===section&&(!category||r.category===category)).map(r=>[r.day,r.category,r.note,format(r.amount)])
+ const income=report.rows.filter(r=>r.kind==='Income').reduce((a,r)=>a+r.amount,0),expense=report.rows.filter(r=>r.kind==='Expense').reduce((a,r)=>a+r.amount,0)
+ const profitRows=profit.rows.map(r=>[r.supplier,format(r.revenue),format(r.known_cost),format(r.known_profit),r.unknown_lines])
+ const pcols=['Supplier','Net sales','Known cost','Known gross profit','Unknown cost lines']
+ const cols=['Date','Category','Reference','Amount']
+ const sum=report.rows.filter(r=>r.kind===section&&(!category||r.category===category)).reduce((a,r)=>a+r.amount,0)
+ return <><section className="card"><div className="business-toolbar">{['Income','Expenses','Profit'].map((n,i)=><button key={n} className={section===['Income','Expense','Profit'][i]?'':'secondary'} onClick={()=>{setSection(['Income','Expense','Profit'][i]);setCategory('')}}>{n}</button>)}</div></section>
+ {section==='Profit'?<section className="card"><ReportHeader title="Supplier gross profit" report={profit} print={()=>printReport({shop,title:'Supplier gross profit',subtitle:profit.from+' to '+profit.to,columns:pcols,records:profitRows,summary:['FIFO for post-upgrade sales; unknown historical costs excluded.',...(operating?['Provisional operating result: '+format(profit.rows.reduce((a,r)=>a+r.known_profit,0)+operating.other_net-operating.payroll_cost),'Excludes unknown costs and damaged-stock losses; payroll for selected months.']:[])],profile})}/><p className="muted">FIFO allocations for post-upgrade sales. Existing stock and manual items may have unknown costs. Offline sales allocate on cloud acceptance, not original checkout time.</p><Table columns={pcols} rows={profitRows}/><strong>Known gross profit {format(profit.rows.reduce((a,r)=>a+r.known_profit,0))}</strong>{operating&&<p>Operating result (provisional): {format(profit.rows.reduce((a,r)=>a+r.known_profit,0)+operating.other_net-operating.payroll_cost)}. Includes manual income / expenses and payroll for selected months; excludes GRN payments, unknown costs and damaged-stock losses ({operating.damaged_records} records).</p>}</section>:<><section className="card"><h2>Record {section.toLowerCase()}</h2><form className="business-fields" onSubmit={e=>saveForm(e,run,async(d,f)=>{await rpc('addCashEntry',{...d,kind:section,amount:cents(d.amount)});f.reset();await report.reload();notify('Entry saved.')})}><label>Date<input name="day" type="date" defaultValue={dayKey()} required/></label><label>Category<select name="category" required><option value="">Select category</option>{options.map(c=><option key={c.name}>{c.name}</option>)}</select></label><label>Amount (Rs.)<input name="amount" required inputMode="decimal"/></label><label>Note<input name="note" maxLength={180}/></label><button disabled={working}>Save</button></form>
+ {isAdmin&&<><h3>Manage categories</h3><form className="business-fields" onSubmit={e=>saveForm(e,run,async(d,f)=>{await rpc('saveCategory',{kind:section,name:d.name});f.reset();await load()})}><label>New category<input name="name" required maxLength={60}/></label><button>Add category</button></form>{options.map(c=><div className="activity-row" key={c.name}><span>{c.name}</span><button className="secondary" onClick={()=>run(async()=>{if(confirm('Archive category?')){await rpc('deleteCategory',c);await load()}})}>Delete</button></div>)}</>}</section>
+ <section className="card"><ReportHeader title={section+' report'} report={report} print={()=>printReport({shop,title:section+' report',subtitle:report.from+' to '+report.to,columns:cols,records,summary:['Total '+format(sum)],profile})}/><label>Filter category<select value={category} onChange={e=>setCategory(e.target.value)}><option value="">All categories</option>{[...new Set(report.rows.filter(r=>r.kind===section).map(r=>r.category))].map(c=><option key={c}>{c}</option>)}</select></label><div className="business-totals"><strong>Total {format(sum)}</strong><strong>Cash movement balance {format(income-expense)}</strong></div><Table columns={cols} rows={records}/></section></> }</>
 }
 const salaryColumns=['Employee','Month','Base','Bonus','Deduction','Net','Paid on']
 const salaryRow=row=>[row.name,row.period.slice(0,7),format(row.base),format(row.bonus),format(row.deduction),format(row.net),row.paid_on||'Unpaid']
@@ -190,6 +183,9 @@ export function StaffDesk({rpc,shop,profile}){
 const emptyLine=()=>({key:Math.random().toString(36),product:'',qty:'1',cost:''})
 export function GRN({rpc,run,working,notify,shop,profile}){
  const report=useRange(rpc,'getGrns')
+ const [suppliers,setSuppliers]=useState([]),[supplierFilter,setSupplierFilter]=useState('')
+ useEffect(()=>{rpc('suppliers').then(setSuppliers).catch(e=>notify(e.message,true))},[])
+ const filtered=report.rows.filter(r=>!supplierFilter||String(r.supplier_id)===supplierFilter)
  const [products,setProducts]=useState([])
  const [lines,setLines]=useState(()=>[emptyLine()])
  const [method,setMethod]=useState('Cash')
@@ -199,12 +195,12 @@ export function GRN({rpc,run,working,notify,shop,profile}){
  let total=0
  try{total=lines.reduce((sum,row)=>sum+Number(row.qty)*cents(row.cost),0)}catch{}
  const columns=['GRN','Date','Supplier','Invoice','Payment type','Total','Paid','Credit balance']
- const records=report.rows.map(row=>['#'+row.id,row.day,row.supplier,row.invoice||'—',row.method,format(row.total),format(row.paid),format(row.balance)])
- const totals=['Received '+format(report.rows.reduce((sum,row)=>sum+row.total,0)),'Paid '+format(report.rows.reduce((sum,row)=>sum+row.paid,0)),'Credit balance '+format(report.rows.reduce((sum,row)=>sum+row.balance,0))]
+ const records=filtered.map(row=>['#'+row.id,row.day,row.supplier,row.invoice||'—',row.method,format(row.total),format(row.paid),format(row.balance)])
+ const totals=['Received '+format(filtered.reduce((sum,row)=>sum+row.total,0)),'Paid '+format(filtered.reduce((sum,row)=>sum+row.paid,0)),'Credit balance '+format(filtered.reduce((sum,row)=>sum+row.balance,0))]
  const printGrn=row=>printReport({shop,title:'Goods received note #'+row.id,subtitle:[row.day,row.supplier,row.invoice?'Invoice '+row.invoice:null].filter(Boolean).join(' · '),columns:['Item','Qty','Unit cost','Amount'],records:row.items.map(item=>[item.name,item.qty,format(item.cost),format(item.qty*item.cost)]),summary:['Payment type '+row.method,'Total '+format(row.total),'Paid '+format(row.paid),'Credit balance '+format(row.balance)],profile})
  function save(event){
   saveForm(event,run,async(data,form)=>{
-   const number=await rpc('addGrn',{token:grnToken.current??=crypto.randomUUID(),day:data.day,supplier:data.supplier,invoice:data.invoice,method,paid:method==='Cash'?total:method==='Credit'?0:cents(data.partial),items:lines.map(row=>({product:Number(row.product),qty:Number(row.qty),cost:cents(row.cost)}))})
+   const number=await rpc('addGrn',{token:grnToken.current??=crypto.randomUUID(),day:data.day,supplierId:Number(data.supplier),invoice:data.invoice,method,paid:method==='Cash'?total:method==='Credit'?0:cents(data.partial),items:lines.map(row=>({product:Number(row.product),qty:Number(row.qty),cost:cents(row.cost)}))})
    grnToken.current=null;form.reset();setLines([emptyLine()]);setMethod('Cash');await report.reload();setDetail(await rpc('getGrn',number));notify('GRN saved and stock updated.')
   })
  }
@@ -213,7 +209,7 @@ export function GRN({rpc,run,working,notify,shop,profile}){
    <form className="form" onSubmit={save}>
     <div className="business-fields">
      <label>Date<input name="day" type="date" defaultValue={dayKey()} required/></label>
-     <label>Supplier<input name="supplier" required maxLength={100}/></label>
+     <label>Supplier<select name="supplier" required><option value="">Select supplier</option>{suppliers.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
      <label>Supplier invoice<input name="invoice" maxLength={80}/></label>
      <label>Payment type<select value={method} onChange={e=>setMethod(e.target.value)}><option>Cash</option><option>Credit</option><option value="Mixed">Mixed (Cash + Credit)</option></select></label>
      {method==='Mixed'&&<label>Cash paid now (Rs.)<input name="partial" inputMode="decimal" required/></label>}
@@ -240,8 +236,8 @@ export function GRN({rpc,run,working,notify,shop,profile}){
    })}><label>Payment date<input type="date" name="day" defaultValue={dayKey()} required/></label><label>Payment amount (Rs.)<input name="amount" inputMode="decimal" required/></label><button disabled={working}>Record payment</button></form>}
   </section>}
   <section className="card"><ReportHeader title="GRN report" report={report} print={()=>printReport({shop,title:'GRN report',subtitle:report.from+' to '+report.to,columns,records,summary:totals,profile})}/>
-   <div className="business-totals">{totals.map(value=><strong key={value}>{value}</strong>)}</div>
-   <Table columns={[...columns,'']} rows={records.map((row,index)=>[...row,<button disabled={working} onClick={()=>run(async()=>setDetail(await rpc('getGrn',report.rows[index].id)))}>Open</button>])}/>
+   <label>Supplier filter<select value={supplierFilter} onChange={e=>setSupplierFilter(e.target.value)}><option value="">All suppliers</option>{[...new Map(report.rows.map(r=>[r.supplier_id,r.supplier])).entries()].map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label><div className="business-totals">{totals.map(value=><strong key={value}>{value}</strong>)}</div>
+   <Table columns={[...columns,'']} rows={records.map((row,index)=>[...row,<button disabled={working} onClick={()=>run(async()=>setDetail(await rpc('getGrn',filtered[index].id)))}>Open</button>])}/>
   </section>
  </>
 }

@@ -127,6 +127,7 @@ async function localAuth(pool) {
     context().credentialKey=updated.key
    },{checkCooldown:true})
   },
+  confirmAdmin(password) { return restricted(async()=>{requireAdmin();await verify(session(),password)},{checkCooldown:true}) },
   listUsers() {
    requireAdmin()
    return [...accounts.values()].map(publish)
