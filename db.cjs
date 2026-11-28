@@ -130,12 +130,30 @@ function open(pool) {
    if (fields.some(value=>!value||value.length>120)||!/^[\x20-\x7e]+$/.test(fields[0])) throw Error('Enter a name, size, color and printable barcode (up to 120 characters each).')
    const price = amount(data.price)
    const quantity = amount(data.stock,0,10000000)
+   const unitCost = data.unitCost == null ? null : amount(data.unitCost)
+   const expectedStock = data.expectedStock === undefined ? undefined : amount(data.expectedStock,0,10000000)
    if (data.id && (!Number.isSafeInteger(data.id)||data.id<=0)) throw Error('Invalid stock variant.')
    return transaction(async ()=>{
+    let product
+    let added = quantity
     if(data.id){
-     if(!(await query('UPDATE products SET barcode=?,name=?,size=?,color=?,price=?,stock=? WHERE id=?',...fields,price,quantity,data.id)).rowCount)throw Error('Variant not found.')
-    }else await query('INSERT INTO products(id,barcode,name,size,color,price,stock) VALUES((SELECT COALESCE(MAX(id),0)+1 FROM products WHERE id>0),?,?,?,?,?,?)',...fields,price,quantity)
-    await query('SELECT pos_reconcile_stock(id) FROM products WHERE barcode=?',fields[0])
+     const previous = await one('SELECT stock FROM products WHERE id=? FOR UPDATE',data.id)
+     if(!previous)throw Error('Variant not found.')
+     const metadataOnly = expectedStock !== undefined && quantity === expectedStock
+     if(!metadataOnly && expectedStock !== undefined && expectedStock !== previous.stock){
+      throw Error('Stock changed while editing. Refresh Inventory and try again.')
+     }
+     const stock = metadataOnly ? previous.stock : quantity
+     added = stock - previous.stock
+     product = await one('UPDATE products SET barcode=?,name=?,size=?,color=?,price=?,stock=? WHERE id=? RETURNING id',...fields,price,stock,data.id)
+    }else{
+     product = await one('INSERT INTO products(id,barcode,name,size,color,price,stock) VALUES((SELECT COALESCE(MAX(id),0)+1 FROM products WHERE id>0),?,?,?,?,?,?) RETURNING id',...fields,price,quantity)
+    }
+    if(unitCost !== null){
+     if(added <= 0)throw Error('Increase the stock quantity to enter a buying price.')
+     await query('INSERT INTO stock_batches(product,unit_cost,remaining) VALUES(?,?,?)',product.id,unitCost,added)
+    }
+    await query('SELECT pos_reconcile_stock(?)',product.id)
     await insertOption('size',fields[2],normalizeOption(fields[2]))
     await insertOption('color',fields[3],normalizeOption(fields[3]))
    })

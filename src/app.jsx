@@ -52,7 +52,7 @@ const readHeld = key => {
   return Array.isArray(entries)?entries:[]
  } catch { return [] }
 }
-const empty = {name:'',barcode:'',size:'',color:'',stock:0,price:''}
+const empty = {name:'',barcode:'',size:'',color:'',stock:0,price:'',unitCost:''}
 const tabs = [['Overview','overview','overview'],['Checkout','cart','checkout'],['Inventory','box','inventory'],['Sales','receipt','sales'],['Super Admin','settings','superAdmin'],['Settings','settings']].concat([['Finance','trend','finance'],['HRM','overview','hrm'],['GRN','box','grn'],['Staff Dashboard','receipt'],['Print Settings','print'],['Suppliers','box','grn'],['Returns & Exchanges','receipt','returns'],['Bad Items','box','inventory'],['Deleted Bills','receipt','superAdmin']])
 const localTime = value => new Date(value).toLocaleString()
 const validRange = (first,last) => [first,last].every(value=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value)))&&first<=last
@@ -445,7 +445,7 @@ function App({account,logout,theme,toggleTheme}) {
     </section>
    </div>}
    {tab==='Inventory'&&<><div className="columns inventory-columns">
-    <section className="card"><h2>{product.id?'Edit variant':'Add variant'}</h2><form className="form" onSubmit={e=>{e.preventDefault();run(async()=>{await rpc('saveProduct',{...product,price:cents(product.price),stock:Number(product.stock)});setProduct(empty);await inventory();notify('Variant saved.')})}}>
+    <section className="card"><h2>{product.id?'Edit variant':'Add variant'}</h2><form className="form" onSubmit={e=>{e.preventDefault();run(async()=>{const stock=Number(product.stock);const addsStock=stock>(product.expectedStock??0);await rpc('saveProduct',{...product,price:cents(product.price),stock,unitCost:addsStock?cents(product.unitCost):null});setProduct(empty);await inventory();notify('Variant saved.')})}}>
      {['name','barcode','size','color','price','stock'].map(key=>{
       const label={name:'Product name',barcode:'Barcode',size:'Size',color:'Color',price:'Selling price (Rs.)',stock:'Stock quantity'}[key]
       const change=e=>setProduct({...product,[key]:e.target.value})
@@ -455,10 +455,11 @@ function App({account,logout,theme,toggleTheme}) {
       }
       return <label key={key}>{label}<input required value={product[key]} type={key==='stock'?'number':'text'} min={key==='stock'?0:undefined} inputMode={key==='price'?'decimal':undefined} onChange={change}/></label>
      })}
+     {Number(product.stock)>(product.expectedStock??0)&&<label>Buying price per item (Rs.)<input required type="number" min="0" max="1000000" step="0.01" value={product.unitCost} onChange={e=>setProduct({...product,unitCost:e.target.value})}/><small>Applies to the {Number(product.stock)-(product.expectedStock??0)} units being added. Use GRN to record supplier payments.</small></label>}
      <div className="actions"><button type="button" className="secondary" onClick={()=>setProduct(empty)}>New variant</button><button disabled={working}>Save variant</button></div>
     </form><button type="button" className="link manage-options" onClick={()=>optionsRef.current?.focus()}>Manage sizes & colors</button></section>
     <section className="card"><div className="inventory-toolbar"><label>Search inventory<input value={filter} onChange={e=>setFilter(e.target.value)} placeholder="Name, barcode, size or color"/></label><label>Stock status<select value={stockFilter} onChange={e=>setStockFilter(e.target.value)}>{["All stock","Needs restock","Sold out"].map(value=><option key={value}>{value}</option>)}</select></label></div>
-    <div className="business-table"><table><thead><tr><th>Variant</th><th>Stock</th><th className="right">Price</th><th/></tr></thead><tbody>{visible.map(row=><tr key={row.id}><td>{row.name}<small>{row.size} / {row.color} · {row.barcode}</small></td><td><Stock row={row} threshold={threshold}/></td><td className="right">{money(row.price)}</td><td className="rowbuttons"><button className="link" onClick={()=>setProduct({...row,price:(row.price/100).toFixed(2)})}>Edit</button><button className="link" onClick={()=>setLabel(row)}>Label</button></td></tr>)}</tbody></table></div>{!visible.length&&<p className="empty">No variants found.</p>}</section>
+    <div className="business-table"><table><thead><tr><th>Variant</th><th>Stock</th><th className="right">Price</th><th/></tr></thead><tbody>{visible.map(row=><tr key={row.id}><td>{row.name}<small>{row.size} / {row.color} · {row.barcode}</small></td><td><Stock row={row} threshold={threshold}/></td><td className="right">{money(row.price)}</td><td className="rowbuttons"><button className="link" onClick={()=>setProduct({...row,price:(row.price/100).toFixed(2),expectedStock:row.stock,unitCost:''})}>Edit</button><button className="link" onClick={()=>setLabel(row)}>Label</button></td></tr>)}</tbody></table></div>{!visible.length&&<p className="empty">No variants found.</p>}</section>
    </div>
    <section className="card variant-options">
     <h2 ref={optionsRef} tabIndex={-1}>Sizes & colors</h2>
