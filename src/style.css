@@ -121,9 +121,17 @@ kbd {background:#eae4f6;color:#665780;font:inherit;font-size:.71rem;padding:1px 
 .inventory-toolbar label:first-child {flex:1;min-width:160px}
 .sales-toolbar button:last-child {margin-left:auto}
 .rowbuttons {white-space:nowrap}
-.modal {width:min(92vw,610px);max-height:85vh;overflow:auto}
+.modal {width:min(100%,610px);max-height:100%;min-width:0;overflow:auto;overscroll-behavior:contain}
 .modal .split {margin-bottom:10px}
-.overlay {z-index:5;background:#1c143aaa;backdrop-filter:blur(3px)}
+@media screen {
+ .overlay {z-index:30;grid-template:minmax(0,1fr) / minmax(0,1fr);padding:clamp(8px,3vmin,24px);background:#1c143aaa;backdrop-filter:blur(3px)}
+ .overlay .labelmodal {max-width:100%;max-height:100%;overflow:auto;overscroll-behavior:contain}
+ .overlay .modal .actions {flex-wrap:wrap}
+ .overlay .modal .business-fields {min-width:0;max-width:100%}
+}
+@media screen and (max-width:540px) {
+ .overlay .modal .business-fields {width:100%;grid-template-columns:minmax(0,1fr)}
+}
 @media(max-width:1100px) {
  .shell{grid-template-columns:170px minmax(0,1fr)}
  main{padding:24px}
@@ -469,3 +477,18 @@ main button,nav button,main input,main select{min-height:44px}
 
 /* V9 receipt input and return panel close */
 .return-panel-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.return-panel-heading h3{margin:0}.return-close{background:#a32638!important;color:#fff!important;border-color:#a32638!important}.returnform label{min-width:0}.returnform input{pointer-events:auto;user-select:text;cursor:text}.returnform input:focus{outline:2px solid #8061e3;outline-offset:2px}@media(max-width:480px){.returnform{flex-wrap:wrap}.returnform label{flex:1 1 100%}.returnform button{width:100%}}
+
+.inventory-columns .inventory-form{grid-template-columns:repeat(4,minmax(0,1fr));align-items:start}
+.inventory-form label,.inventory-form input,.inventory-form select{min-width:0}
+.inventory-form .inventory-cost-note{grid-column:1/-1;color:var(--muted)}
+.inventory-form .inventory-actions{justify-content:flex-end;flex-wrap:wrap;margin-top:0}
+.inventory-actions .manage-options{margin:0 auto 0 0}
+.inventory-missing-cost{margin-top:16px}
+@media(max-width:1100px){
+ .inventory-columns .inventory-form{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:540px){
+ .inventory-columns .inventory-form{grid-template-columns:minmax(0,1fr)}
+ .inventory-form .inventory-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .inventory-actions .manage-options{grid-column:1/-1}
+}

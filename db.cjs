@@ -158,6 +158,16 @@ function open(pool) {
     await insertOption('color',fields[3],normalizeOption(fields[3]))
    })
   },
+  saveMissingStockCost(data) {
+   const id = amount(data.id,1,Number.MAX_SAFE_INTEGER)
+   const unitCost = amount(data.unitCost)
+   return transaction(async ()=>{
+    const result = await query(`UPDATE stock_batches b SET unit_cost=?
+     WHERE b.product=? AND b.unit_cost IS NULL
+       AND (b.remaining>0 OR EXISTS (SELECT 1 FROM sale_batch_allocations a WHERE a.batch=b.id))`,unitCost,id)
+    return {batches:result.rowCount}
+   })
+  },
   checkout:addSale,
   returnSale(data) {
    return transaction(async ()=>{

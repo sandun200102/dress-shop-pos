@@ -126,6 +126,7 @@ function App({account,logout,theme,toggleTheme}) {
  const [loadedHold,setLoadedHold]=useState(null)
  const [message,setMessage]=useState(null)
  const [working,setWorking]=useState(false)
+ const [missingCost,setMissingCost]=useState('')
  const [settings,setSettings]=useState({shop:'Dress Shop',printer:''})
  const [passwords,setPasswords]=useState({currentPassword:'',password:'',confirm:''})
  const [label,setLabel]=useState(null)
@@ -445,21 +446,41 @@ function App({account,logout,theme,toggleTheme}) {
     </section>
    </div>}
    {tab==='Inventory'&&<><div className="columns inventory-columns">
-    <section className="card"><h2>{product.id?'Edit variant':'Add variant'}</h2><form className="form" onSubmit={e=>{e.preventDefault();run(async()=>{const stock=Number(product.stock);const addsStock=stock>(product.expectedStock??0);await rpc('saveProduct',{...product,price:cents(product.price),stock,unitCost:addsStock?cents(product.unitCost):null});setProduct(empty);await inventory();notify('Variant saved.')})}}>
-     {['name','barcode','size','color','price','stock'].map(key=>{
-      const label={name:'Product name',barcode:'Barcode',size:'Size',color:'Color',price:'Selling price (Rs.)',stock:'Stock quantity'}[key]
+    <section className="card"><h2>{product.id?'Edit variant':'Add variant'}</h2><form className="form inventory-form" onSubmit={e=>{e.preventDefault();run(async()=>{const stock=Number(product.stock);const addsStock=stock>(product.expectedStock??0);if(addsStock&&!product.unitCost.trim())throw Error('Enter the buying price per item.');await rpc('saveProduct',{...product,price:cents(product.price),stock,unitCost:addsStock?cents(product.unitCost):null});setProduct(empty);await inventory();notify('Variant saved.')})}}>
+     {['name','barcode','size','color','unitCost','price','stock'].map(key=>{
+      const label={name:'Product name',barcode:'Barcode',size:'Size',color:'Color',unitCost:'Buying price per item (Rs.)',price:'Selling price (Rs.)',stock:'Stock quantity'}[key]
       const change=e=>setProduct({...product,[key]:e.target.value})
+      if(key==='unitCost'){
+       const addsStock=Number(product.stock)>(product.expectedStock??0)
+       return <label key={key}>{label}<input required={addsStock} disabled={!!product.id&&!addsStock} type="text" inputMode="decimal" value={product.unitCost} onChange={change}/></label>
+      }
       if(key==='size'||key==='color'){
        const choices=product[key]&&!options[key].includes(product[key])?[...options[key],product[key]]:options[key]
        return <label key={key}>{label}<select required value={product[key]} onChange={change}><option value="">Select {key}</option>{choices.map(value=><option key={value} value={value}>{value}</option>)}</select></label>
       }
       return <label key={key}>{label}<input required value={product[key]} type={key==='stock'?'number':'text'} min={key==='stock'?0:undefined} inputMode={key==='price'?'decimal':undefined} onChange={change}/></label>
      })}
-     {Number(product.stock)>(product.expectedStock??0)&&<label>Buying price per item (Rs.)<input required type="number" min="0" max="1000000" step="0.01" value={product.unitCost} onChange={e=>setProduct({...product,unitCost:e.target.value})}/><small>Applies to the {Number(product.stock)-(product.expectedStock??0)} units being added. Use GRN to record supplier payments.</small></label>}
-     <div className="actions"><button type="button" className="secondary" onClick={()=>setProduct(empty)}>New variant</button><button disabled={working}>Save variant</button></div>
-    </form><button type="button" className="link manage-options" onClick={()=>optionsRef.current?.focus()}>Manage sizes & colors</button></section>
+     <small className="inventory-cost-note">Buying price applies to units added here. Record supplier payments in GRN.</small>
+     <div className="actions inventory-actions"><button type="button" className="link manage-options" onClick={()=>optionsRef.current?.focus()}>Manage sizes & colors</button><button type="button" className="secondary" onClick={()=>setProduct(empty)}>New variant</button><button disabled={working}>Save variant</button></div>
+    </form>
+    {isAdmin&&product.id&&<details key={product.id} className="inventory-missing-cost"><summary>Record missing stock costs</summary>
+     <p className="muted">Use this if all batches with missing costs for this variant had the same buying price. This includes batches already used in sales, so past FIFO profit can change.</p>
+     <form className="business-fields" onSubmit={e=>{e.preventDefault();run(async()=>{
+      if(!missingCost.trim())throw Error('Enter the original buying price per item.')
+      const unitCost=cents(missingCost)
+      if(!confirm('Apply Rs. '+money(unitCost)+' per item to all unpriced batches for '+product.name+'?'))return
+      const {batches}=await rpc('saveMissingStockCost',{id:product.id,unitCost})
+      setMissingCost('')
+      setSyncRevision(v=>v+1)
+      notify(batches?'Buying price saved for '+batches+' stock batches.':'No stock batches with missing costs found for this variant.')
+     })}}>
+      <label>Original buying price per item (Rs.)<input required inputMode="decimal" value={missingCost} onChange={e=>setMissingCost(e.target.value)}/></label>
+      <button disabled={working}>Apply missing costs</button>
+     </form>
+    </details>}
+    </section>
     <section className="card"><div className="inventory-toolbar"><label>Search inventory<input value={filter} onChange={e=>setFilter(e.target.value)} placeholder="Name, barcode, size or color"/></label><label>Stock status<select value={stockFilter} onChange={e=>setStockFilter(e.target.value)}>{["All stock","Needs restock","Sold out"].map(value=><option key={value}>{value}</option>)}</select></label></div>
-    <div className="business-table"><table><thead><tr><th>Variant</th><th>Stock</th><th className="right">Price</th><th/></tr></thead><tbody>{visible.map(row=><tr key={row.id}><td>{row.name}<small>{row.size} / {row.color} · {row.barcode}</small></td><td><Stock row={row} threshold={threshold}/></td><td className="right">{money(row.price)}</td><td className="rowbuttons"><button className="link" onClick={()=>setProduct({...row,price:(row.price/100).toFixed(2),expectedStock:row.stock,unitCost:''})}>Edit</button><button className="link" onClick={()=>setLabel(row)}>Label</button></td></tr>)}</tbody></table></div>{!visible.length&&<p className="empty">No variants found.</p>}</section>
+    <div className="business-table"><table><thead><tr><th>Variant</th><th>Stock</th><th className="right">Price</th><th/></tr></thead><tbody>{visible.map(row=><tr key={row.id}><td>{row.name}<small>{row.size} / {row.color} · {row.barcode}</small></td><td><Stock row={row} threshold={threshold}/></td><td className="right">{money(row.price)}</td><td className="rowbuttons"><button className="link" onClick={()=>{setMissingCost('');setProduct({...row,price:(row.price/100).toFixed(2),expectedStock:row.stock,unitCost:''})}}>Edit</button><button className="link" onClick={()=>setLabel(row)}>Label</button></td></tr>)}</tbody></table></div>{!visible.length&&<p className="empty">No variants found.</p>}</section>
    </div>
    <section className="card variant-options">
     <h2 ref={optionsRef} tabIndex={-1}>Sizes & colors</h2>

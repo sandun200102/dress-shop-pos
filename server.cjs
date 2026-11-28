@@ -33,7 +33,7 @@ async function createApp(pool,{origin,username,password}={}){
   ...businessPermissions, ...extensionAccess,
   authStatus:'public',login:'public',logout:'session',registerInfo:'session',changePassword:'session',
   listUsers:'superAdmin',addUser:'superAdmin',saveAccess:'superAdmin',resetPassword:'superAdmin',saveReceiptLogo:'superAdmin',
-  offlineSnapshot:'checkout',offlineCheckout:'checkout',products:['checkout','inventory','overview'],variantOptions:'inventory',addVariantOption:'inventory',saveProduct:'inventory',
+  offlineSnapshot:'checkout',offlineCheckout:'checkout',products:['checkout','inventory','overview'],variantOptions:'inventory',addVariantOption:'inventory',saveProduct:'inventory',saveMissingStockCost:'superAdmin',
   scan:'checkout',checkout:'checkout',returnSale:[['checkout','returns']],receipt:[['checkout','returns'],'sales','overview'],
   report:['sales','overview'],exportSales:[['sales','exportSales']],print:['checkout','returns','sales'],saveSettings:'settings'
  }
@@ -73,7 +73,7 @@ async function createApp(pool,{origin,username,password}={}){
   registerInfo:async()=>{const data=await settings();return {shop:data.shop||'Dress Shop',threshold:data.threshold??2,logoSet:!!data.receiptLogo,receiptLogo:data.receiptLogo||null}},
   offlineSnapshot:async()=>{const [products,data]=await Promise.all([db.products(),settings()]);return {products,settings:data}},
   offlineCheckout:async(data,client)=>{const t=Date.parse(data.offlineCreated);if(!Number.isFinite(t)||t>Date.now()+300000||t<Date.now()-30*86400000)throw Error('Offline sale timestamp requires administrator review.');return issue(await db.checkout(data,null,[],new Date(t).toISOString()),client)},
-  products:db.products,variantOptions:db.variantOptions,addVariantOption:db.addVariantOption,saveProduct:db.saveProduct,
+  products:db.products,variantOptions:db.variantOptions,addVariantOption:db.addVariantOption,saveProduct:db.saveProduct,saveMissingStockCost:db.saveMissingStockCost,
   scan:db.scan,checkout:async(data,client)=>checkoutResponse(data,client,()=>db.checkout(data)),
   returnSale:async(data,client)=>checkoutResponse(data,client,()=>db.returnSale({...data,returnActor:auth.status().user.username})),
   async receipt(id){
