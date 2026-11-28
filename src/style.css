@@ -497,3 +497,21 @@ main button,nav button,main input,main select{min-height:44px}
 .payroll-preview-content{min-width:0;padding:clamp(12px,3vw,24px)}
 .payroll-preview-content>.business-toolbar:first-child{margin-top:0}
 [data-theme=dark] .payroll-preview.receipt-preview{background:#211a3c}
+
+.employee-list-heading,.payroll-preview-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.employee-list-heading{margin:20px 0 8px;padding-top:16px;border-top:1px solid var(--border)}
+.employee-list-heading h3,.payroll-preview-heading h2{margin:0}
+.payroll-preview-heading button{margin-inline-start:auto}
+.employee-profile.overview-band{align-items:flex-start;flex-wrap:wrap}
+.employee-profile dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));gap:8px;flex:1 1 380px;margin:0;min-width:0}
+.employee-profile dl>div{padding:9px 12px;background:#ffffff1c;border-radius:9px;overflow-wrap:anywhere}
+.employee-profile dt{font-size:.85rem;color:#f2eaff}
+.employee-profile dd{margin:2px 0 0;font-weight:700}
+.staff-dashboard-charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.staff-chart.chart{display:flex;gap:5px;overflow-x:auto}
+.staff-chart .chart-column{flex:1 0 46px}
+.staff-chart .chart-track{height:76px}
+.staff-chart .chart-bar{bottom:0}
+@media(max-width:720px){.staff-dashboard-charts{grid-template-columns:minmax(0,1fr)}}
+
+.shop-receipt-details{grid-column:1/-1;min-width:0;border:1px solid var(--border);border-radius:10px}

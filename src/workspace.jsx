@@ -53,6 +53,9 @@ export function Summary({rows,money}) {
   ['Returns & exchanges','clock','orchid',rows.length-saleCount],
   ['Net card sales','receipt','pink','Rs. '+money(card)]
  ]
+ return <MetricCards metrics={metrics}/>
+}
+export function MetricCards({metrics}){
  return <div className="summary analytics-summary">
   {metrics.map(([label,icon,tone,value])=><div key={label} className={'analytics-metric metric-'+tone}>
    <span className="metric-icon"><Icon name={icon}/></span><small>{label}</small><strong>{value}</strong>

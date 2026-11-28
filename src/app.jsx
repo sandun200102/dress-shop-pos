@@ -53,7 +53,7 @@ const readHeld = key => {
  } catch { return [] }
 }
 const empty = {name:'',barcode:'',size:'',color:'',stock:0,price:'',unitCost:''}
-const tabs = [['Overview','overview','overview'],['Checkout','cart','checkout'],['Inventory','box','inventory'],['Sales','receipt','sales'],['Super Admin','settings','superAdmin'],['Settings','settings']].concat([['Finance','trend','finance'],['HRM','overview','hrm'],['GRN','box','grn'],['Staff Dashboard','receipt'],['Print Settings','print'],['Suppliers','box','grn'],['Returns & Exchanges','receipt','returns'],['Bad Items','box','inventory'],['Deleted Bills','receipt','superAdmin']])
+const tabs = [['Overview','overview','overview'],['Checkout','cart','checkout'],['Inventory','box','inventory'],['Sales','receipt','sales'],['Super Admin','settings','superAdmin'],['Settings','settings']].concat([['Finance','trend','finance'],['HRM','overview','hrm'],['GRN','box','grn'],['My Dashboard','receipt'],['Print Settings','print','printSettings'],['Suppliers','box','grn'],['Returns & Exchanges','receipt','returns'],['Bad Items','box','inventory'],['Deleted Bills','receipt','superAdmin']])
 const localTime = value => new Date(value).toLocaleString()
 const validRange = (first,last) => [first,last].every(value=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value)))&&first<=last
 
@@ -87,6 +87,7 @@ function App({account,logout,theme,toggleTheme}) {
  const heldKey=isAdmin?'dress-shop-held':'dress-shop-held:'+account.username.toLowerCase()
  const [profiles,setProfiles]=useState(readPrintSettings)
  function changePrintProfile(type,key,value){
+  if(!isAdmin&&!can('printSettings'))return
   const next={...profiles,[type]:{...profiles[type],[key]:value}}
   savePrintSettings(next)
   setProfiles(next)
@@ -395,15 +396,15 @@ function App({account,logout,theme,toggleTheme}) {
  return <div className={"shell "+(!sideOpen?"sidebar-hidden":"")}>
   <aside>
    <div className="brand"><b className={settings.receiptLogo?'has-shop-logo':undefined}>{settings.receiptLogo?<ShopLogo logo={settings.receiptLogo}/>:<Icon name="shirt" size={22}/>}</b><span>{settings.shop}<small>Retail POS</small></span></div>
-   <nav>{Object.entries({'Main':['Overview','Checkout','Sales','Returns & Exchanges'],'Stock':['Inventory','GRN','Suppliers','Bad Items'],'Business':['Finance','HRM','Staff Dashboard'],'Administration':['Super Admin','Deleted Bills','Settings','Print Settings']}).map(([group,names])=>{const entries=visibleTabs.filter(([name])=>names.includes(name));return entries.length>0&&<React.Fragment key={group}><small className="nav-group">{group}</small>{entries.map(([name,icon])=><button key={name} aria-current={tab===name?'page':undefined} className={tab===name?'selected':''} onClick={()=>go(name)}><Icon name={icon}/>{name}</button>)}</React.Fragment>})}</nav>
+   <nav>{Object.entries({'Main':['Overview','Checkout','Sales','Returns & Exchanges'],'Stock':['Inventory','GRN','Suppliers','Bad Items'],'Business':['Finance','HRM','My Dashboard'],'Administration':['Super Admin','Deleted Bills','Settings','Print Settings']}).map(([group,names])=>{const entries=visibleTabs.filter(([name])=>names.includes(name));return entries.length>0&&<React.Fragment key={group}><small className="nav-group">{group}</small>{entries.map(([name,icon])=><button key={name} aria-current={tab===name?'page':undefined} className={tab===name?'selected':''} onClick={()=>go(name)}><Icon name={icon}/>{name}</button>)}</React.Fragment>})}</nav>
    <div className="side-foot"><div className="register-session"><span>{account.username}</span><button disabled={working} onClick={signOut}>Sign out</button></div><HybridStatus onRefresh={refreshAfterSync}/></div>
   </aside>
   <main>
    <header className="pos-topbar"><div><div className="business-toolbar"><button className="top-menu" onClick={()=>setSideOpen(v=>!v)}>{sideOpen?"Hide menu":"Show menu"}</button><button className="top-back" disabled={!history.length} onClick={()=>{setTab(history.at(-1));setHistory(h=>h.slice(0,-1))}}>← Back</button></div><p className="welcome">Welcome, <strong>{account.username}</strong></p><h1>{tab==='Sales'?'Sales history':tab}</h1></div><div className="header-tools"><ShopLogo logo={settings.receiptLogo}/><RegisterClock/><ThemeButton theme={theme} toggleTheme={toggleTheme}/></div></header>
    {message&&<div className={'notice '+(message.error?'error':'')} role="status">{message.text}<button aria-label="Dismiss message" onClick={()=>setMessage(null)}>×</button></div>}
-   {tab==='Print Settings'&&<PrintSettings profiles={profiles} onChange={changePrintProfile}/>}
-   {['Finance','HRM','GRN','Staff Dashboard'].includes(tab)&&<div className="business-stack">
-    {React.createElement({Finance,HRM,GRN,'Staff Dashboard':StaffDesk}[tab],{rpc,run,working,notify,isAdmin,message,syncRevision,shop:settings.shop,profile:profiles[tab==='GRN'?'grn':tab==='Finance'?'reports':'salary']})}
+   {tab==='Print Settings'&&(isAdmin||can('printSettings'))&&<PrintSettings profiles={profiles} onChange={changePrintProfile}/>}
+   {['Finance','HRM','GRN','My Dashboard'].includes(tab)&&<div className="business-stack">
+    {React.createElement({Finance,HRM,GRN,'My Dashboard':StaffDesk}[tab],{rpc,run,working,notify,isAdmin,message,syncRevision,shop:settings.shop,profile:profiles[tab==='GRN'?'grn':tab==='Finance'?'reports':'salary']})}
    </div>}
    {['Suppliers','Deleted Bills','Returns & Exchanges','Bad Items'].includes(tab)&&<ExtendedDesk key={tab} {...{tab,rpc,run,notify,working,isAdmin,viewReceipt,products,go,syncRevision}} onStockChange={inventory} onLabel={setLabel}/>}
    {tab==='Overview'&&<Overview rows={overview} products={products} threshold={threshold} money={money} onCheckout={can('checkout')?()=>go('Checkout'):undefined} onSales={can('sales')?()=>{setDay(shiftDay(dayKey(),-6));setLastDay(dayKey());go('Sales')}:undefined} onReceipt={viewReceipt} onInventory={can('inventory')?()=>{setStockFilter('Needs restock');go('Inventory')}:undefined}/>}
@@ -495,7 +496,7 @@ function App({account,logout,theme,toggleTheme}) {
      </div>)}
     </div>
    </section></>}
-   {tab==='Super Admin'&&<><ReceiptBrand settings={settings} setSettings={setSettings} rpc={rpc} run={run} working={working} notify={notify}/><Admin rpc={rpc} run={run} working={working} notify={notify}/></>}
+   {tab==='Super Admin'&&<Admin rpc={rpc} run={run} working={working} notify={notify}/>}
    {tab==='Sales'&&<section className="card sales-dashboard">
     <div className="sales-toolbar"><label>From<input type="date" required value={day} onChange={e=>setDay(e.target.value)}/></label><label>To<input type="date" required min={day} value={lastDay} onChange={e=>setLastDay(e.target.value)}/></label><button className="secondary" onClick={()=>{setDay(dayKey());setLastDay(dayKey())}}>Today</button>{can('exportSales')&&<button className="secondary" disabled={working||!sales.length} onClick={salesExport}><Icon name="down" size={16}/> Export CSV</button>}</div>
     <Summary rows={sales} money={money}/>
@@ -512,10 +513,18 @@ function App({account,logout,theme,toggleTheme}) {
    </section>}
    {tab==='Settings'&&<section className="card"><h2>Popup keyboard</h2><div className="business-fields"><label>Mode<select value={keyboard.mode} onChange={e=>setKeyboard({...keyboard,mode:e.target.value})}><option value="auto">Automatic</option><option value="open">Always open</option><option value="closed">Always closed</option></select></label><label>Width (px)<input type="number" min="200" max="1200" value={keyboard.width} onChange={e=>setKeyboard({...keyboard,width:Number(e.target.value)})}/></label><label>Height (px)<input type="number" min="120" max="700" value={keyboard.height} onChange={e=>setKeyboard({...keyboard,height:Number(e.target.value)})}/></label></div></section>}
    {tab==='Settings'&&<div className="settings-columns">
+    {can('settings')&&<ReceiptBrand settings={settings} setSettings={setSettings} rpc={rpc} run={run} working={working} notify={notify}/>}
     <section className="card">{can('settings')&&<><h2>Shop details</h2>
      <form className="form shop-horizontal" onSubmit={e=>{e.preventDefault();run(async()=>{await rpc('saveSettings',settings);notify('Shop settings saved.')})}}>
       <label>Shop name<input value={settings.shop} required maxLength="80" onChange={e=>setSettings({...settings,shop:e.target.value})}/></label>
-      <label>Low-stock threshold<input type="number" required min="0" max="10000" value={settings.threshold??3} onChange={e=>setSettings({...settings,threshold:e.target.value})}/></label><button disabled={working}>Save shop settings</button>
+      <label>Low-stock threshold<input type="number" required min="0" max="10000" value={settings.threshold??3} onChange={e=>setSettings({...settings,threshold:e.target.value})}/></label>
+      <fieldset className="shop-receipt-details"><legend>Shop contact details on receipt</legend>
+       <div className="business-fields">{[['address','Shop address',150,'text'],['phone','Shop contact number',60,'tel'],['email','Shop email',100,'email']].map(([key,label,max,type])=><label key={key}>{label}<input type={type} maxLength={max} value={settings.receiptDetails?.[key]??''} onChange={e=>setSettings({...settings,receiptDetails:{...settings.receiptDetails,[key]:e.target.value}})}/></label>)}</div>
+      </fieldset>
+      <fieldset className="shop-receipt-details"><legend>POS developer details at the bottom of receipt</legend>
+       <div className="business-fields">{[['developerName','Company name',100,'text'],['developerPhone','Contact number',60,'tel']].map(([key,label,max,type])=><label key={key}>{label}<input type={type} maxLength={max} value={settings.receiptDetails?.[key]??''} onChange={e=>setSettings({...settings,receiptDetails:{...settings.receiptDetails,[key]:e.target.value}})}/></label>)}</div>
+      </fieldset>
+      <button disabled={working}>Save shop settings</button>
      </form>
      <hr/></>}<h2>Change register password</h2>
      <form className="form" onSubmit={changePassword}>

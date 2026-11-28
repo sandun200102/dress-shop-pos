@@ -51,7 +51,7 @@ async function localAuth(pool) {
  }
  function staff(username) {
   const user=accounts.get(usernameKey(username))
-  if (!user || user.role!=='staff') throw Error('Select a staff account.')
+  if (!user || user.deleted || user.role!=='staff') throw Error('Select a staff account.')
   return user
  }
  async function saveUser(user) {
@@ -111,7 +111,7 @@ async function localAuth(pool) {
     if (!accounts.size) throw Error('Create the Super Admin account first.')
     const key=usernameKey(username)
     const user=accounts.get(key)
-    await verify(user,password)
+    await verify(user?.deleted?null:user,password)
     context().sessionKey=key
     context().credentialKey=user.key
     return publish(user)
@@ -134,11 +134,11 @@ async function localAuth(pool) {
   },
   confirmAdmin(password) { return restricted(async()=>{requireAdmin();await verify(session(),password)},{checkCooldown:true}) },
   staffOptions() {
-   return [...accounts.values()].filter(user=>user.role==='staff').map(({username,active,jobRole})=>({username,active,jobRole}))
+   return [...accounts.values()].filter(user=>user.role==='staff'&&!user.deleted).map(({username,active,jobRole})=>({username,active,jobRole}))
   },
   listUsers() {
    requireAdmin()
-   return [...accounts.values()].map(user=>({...publish(user),jobRole:user.jobRole??null}))
+   return [...accounts.values()].filter(user=>!user.deleted).map(user=>({...publish(user),jobRole:user.jobRole??null}))
   },
   addUser({username,password,permissions,jobRole}) {
    return restricted(async()=>{
@@ -154,6 +154,13 @@ async function localAuth(pool) {
     if (typeof active!=='boolean') throw Error('Select an account status.')
     const user=staff(username)
     await saveUser({...user,jobRole:jobRole===undefined?user.jobRole:await validateJobRole(jobRole),permissions:permissionsFrom(permissions),active})
+   })
+  },
+  deleteUser({username}) {
+   return restricted(async()=>{
+    requireAdmin()
+    const user=staff(username)
+    await saveUser({username:user.username,role:'staff',active:false,deleted:true,permissions:[]})
    })
   },
   resetPassword({username,password}) {

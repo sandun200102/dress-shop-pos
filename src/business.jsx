@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react'
 import paperOptions from '../print-paper.json'
-import {dayKey,shiftDay} from './workspace.jsx'
+import {dayKey,shiftDay,MetricCards} from './workspace.jsx'
 
 const money=value=>new Intl.NumberFormat('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2}).format(value/100)
 const cents=value=>{
@@ -217,12 +217,14 @@ export function HRM({rpc,run,working,notify,shop,profile,isAdmin,message}){
     <label>Account number (optional)<input name="bank_account" maxLength={64} defaultValue={editing?.bank_account}/></label>
     <button disabled={working}>Save employee</button>{editing&&<button type="button" onClick={()=>edit(null)}>Cancel</button>}
    </form>
-   <button type="button" className="secondary" aria-pressed={showArchived} onClick={()=>setShowArchived(value=>!value)}>{showArchived?'Hide archived employees':'Show archived employees'}</button>
+   <div className="employee-list-heading"><h3>Employees</h3><button type="button" className="secondary" aria-pressed={showArchived} onClick={()=>setShowArchived(value=>!value)}>{showArchived?'Hide archived employees':'Show archived employees'}</button></div>
    <Table columns={['Employee','POS account','Job role','Pay type','Rate','Extra hours rate','Status','Actions']} rows={staff.filter(row=>showArchived||!row.archived_at).map(row=>[row.name,row.login??'—',row.title,row.pay_type==='daily'?'Daily':'Monthly',format(row.base_salary),format(row.overtime_rate),row.archived_at?'Archived':row.active?'Active':'Inactive',<div className="business-toolbar"><button type="button" onClick={()=>setEmployee(row.id)}>View payroll</button>{!row.archived_at&&<><button type="button" className="secondary" onClick={()=>edit(row)}>Edit</button>{isAdmin&&<button type="button" className="secondary" disabled={working} onClick={()=>archive(row)}>Delete employee</button>}</>}</div>])}/>
   </section>
   {selected&&<dialog ref={payrollDialog} className="receipt-preview payroll-preview" aria-labelledby="payroll-preview-title" onClose={()=>setEmployee(null)}>
    <section className="payroll-preview-content">
-   <div className="business-toolbar"><h2 id="payroll-preview-title">{selected.name} · Payroll</h2><button type="button" className="secondary" onClick={()=>payrollDialog.current.close()}>Close preview</button><label>Salary month<input type="month" value={period} onChange={e=>setPeriod(e.target.value)}/></label></div>
+   <header className="payroll-preview-heading"><h2 id="payroll-preview-title">Employee payroll</h2><button type="button" className="secondary" onClick={()=>payrollDialog.current.close()}>Close preview</button></header>
+   <EmployeeProfile employee={selected}/>
+   <div className="business-toolbar"><label>Salary month<input type="month" value={period} onChange={e=>setPeriod(e.target.value)}/></label></div>
    {message?.error&&<p className="bad" role="alert">{message.text}</p>}
    {current&&<>
     <StaffMonth data={current}/>
@@ -252,6 +254,30 @@ export function HRM({rpc,run,working,notify,shop,profile,isAdmin,message}){
   </section>
  </>
 }
+function EmployeeProfile({employee}){
+ const daily=employee.pay_type==='daily'
+ const details=[
+  ['Pay type',daily?'Daily salary':'Monthly salary'],
+  ['Base rate',format(employee.base_salary)+(daily?' / day':' / month')],
+  ['Overtime rate',format(employee.overtime_rate)+' / hour'],
+  ['Joined',employee.joined]
+ ]
+ if(employee.login)details.push(['POS username',employee.login])
+ if(employee.phone)details.push(['Phone',employee.phone])
+ return <section className="overview-band employee-profile">
+  <div><h2>{employee.name}</h2><p>{employee.title}</p></div>
+  <dl>{details.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+ </section>
+}
+function StaffChart({title,description,points}){
+ const max=Math.max(1,...points.map(point=>point.value))
+ return <section className="card"><h2>{title}</h2><p className="muted">{description}</p>
+  {points.length?<div className="chart staff-chart">{points.map(({id,label,value,display})=><div className="chart-column" key={id} title={id+' · '+display}>
+   <div className="chart-track" aria-hidden="true"><div className="chart-bar" style={{'--bar-height':Math.round(value/max*64)+'px'}}/></div>
+   <span>{label}</span><small>{display}</small>
+  </div>)}</div>:<p className="empty">No paid salary records yet.</p>}
+ </section>
+}
 export function StaffDesk({rpc,run,working,notify}){
  const [result,setResult]=useState(null),[error,setError]=useState(''),[overtime,setOvertime]=useState('0')
  function show(data){
@@ -259,17 +285,44 @@ export function StaffDesk({rpc,run,working,notify}){
   setOvertime(String(hours(data.attendance?.find(row=>row.day===data.day)?.overtime_minutes??0)))
  }
  useEffect(()=>{rpc('myStaff').then(show).catch(error=>setError(error.message))},[])
- const employee=result?.profile
- return <section className="card"><h2>My staff dashboard</h2>
-  {error?<p className="bad">{error}</p>:!result?<p>Loading…</p>:!employee?<p>Ask HR to link your employee profile to your POS username.</p>:<>
-   <p><strong>{employee.name}</strong> · {employee.title} · {format(employee.base_salary)} per {employee.pay_type==='daily'?'day':'month'}</p>
-   {!result.payroll?.paid_on&&<form className="business-fields" onSubmit={e=>saveForm(e,run,async()=>{
+ if(error)return <section className="card"><p className="bad">{error}</p></section>
+ if(!result)return <section className="card"><p>Loading…</p></section>
+ const employee=result.profile
+ if(!employee)return <section className="card"><p>Ask HR to link your employee profile to your POS username.</p></section>
+ const {attendance,advances,day,estimate,history,payroll}=result
+ const presentToday=attendance.some(row=>row.day===day)
+ const metrics=[
+  [payroll?.paid_on?'Paid salary':'Estimated salary','trend','violet',format(estimate.net)],
+  ['Days present','overview','cyan',attendance.length],
+  ['Overtime hours','clock','orchid',hours(attendance.reduce((sum,row)=>sum+row.overtime_minutes,0))],
+  ['Salary advances','receipt','pink',format(advances.reduce((sum,row)=>sum+row.amount,0))]
+ ]
+ const monthStart=day.slice(0,7)+'-01'
+ const days=Array.from({length:7},(_,index)=>shiftDay(day,index-6)).filter(date=>date>=monthStart)
+ const overtimeTrend=days.map(date=>{
+  const entry=attendance.find(row=>row.day===date)
+  const value=hours(entry?.overtime_minutes??0)
+  return {id:date,label:date.slice(8),value,display:entry?value+' h':'—'}
+ })
+ const paidTrend=history.filter(row=>row.paid_on).slice(0,6).reverse().map(row=>({
+  id:row.period,label:row.period.slice(2,7),value:row.net,display:money(row.net)
+ }))
+ return <>
+  <EmployeeProfile employee={employee}/>
+  <MetricCards metrics={metrics}/>
+  <section className="card"><h2>Today’s attendance</h2>
+   <p className="muted">{day} · {presentToday?'Present':payroll?.paid_on?'Payroll closed':'Awaiting attendance'}</p>
+   {!payroll?.paid_on&&<form className="business-fields" onSubmit={e=>saveForm(e,run,async()=>{
     await rpc('markMyAttendance',{minutes:overtimeMinutes(overtime)});show(await rpc('myStaff'));notify('Attendance saved.')
-   })}><label>Extra hours for {result.day}<input type="number" min="0" max="24" step="0.01" required value={overtime} onChange={e=>setOvertime(e.target.value)}/></label><button disabled={working}>Mark attendance</button></form>}
-   <StaffMonth data={result}/>
-   <h3>Salary history</h3><Table columns={salaryColumns.slice(1)} rows={result.history.map(row=>salaryRow(row).slice(1))}/>
-  </>}
- </section>
+   })}><label>Extra hours<input type="number" min="0" max="24" step="0.01" required value={overtime} onChange={e=>setOvertime(e.target.value)}/></label><button disabled={working}>{presentToday?'Update extra hours':'Mark attendance'}</button></form>}
+  </section>
+  <div className="staff-dashboard-charts">
+   <StaffChart title="Overtime trend" description="Recent days in this payroll month" points={overtimeTrend}/>
+   <StaffChart title="Salary trend" description="Net salary paid by payroll month (Rs.)" points={paidTrend}/>
+  </div>
+  <section className="card"><h2>Payroll this month</h2><StaffMonth data={result}/></section>
+  <section className="card"><h2>Salary history</h2><Table columns={salaryColumns.slice(1)} rows={history.map(row=>salaryRow(row).slice(1))}/></section>
+ </>
 }
 
 const emptyLine=()=>({key:Math.random().toString(36),product:'',qty:'1',cost:''})

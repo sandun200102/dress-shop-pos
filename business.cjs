@@ -174,9 +174,9 @@ function business(pool,auth){
    const employee=await employeeLock(client,linked.id)
    if(!employee.active||employee.login!==actor().toLowerCase())return {profile:null,payroll:[]}
    const {rows:payroll}=await client.query('SELECT id,period::text,base,bonus,deduction,base+bonus-deduction AS net,paid_on::text,generated,attendance_days,overtime_minutes FROM payroll WHERE employee=$1 ORDER BY period DESC',[employee.id])
-   const {id:employeeId,name,title,base_salary,pay_type,overtime_rate}=employee
+   const {id:employeeId,name,title,joined,base_salary,pay_type,overtime_rate}=employee
    const day=today()
-   return {profile:{id:employeeId,name,title,base_salary,pay_type,overtime_rate},history:payroll,day,...await staffMonth(client,employee,day.slice(0,7)+'-01')}
+   return {profile:{id:employeeId,name,title,joined,base_salary,pay_type,overtime_rate},history:payroll,day,...await staffMonth(client,employee,day.slice(0,7)+'-01')}
   }),
   grnProducts:()=>rows('SELECT id,name,size,color FROM products WHERE id>0 ORDER BY name,size,color'),
   getGrns:data=>grnRows(range(data)),

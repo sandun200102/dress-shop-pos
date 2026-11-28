@@ -32,7 +32,7 @@ async function createApp(pool,{origin,username,password}={}){
  const access={
   ...businessPermissions, ...extensionAccess,
   authStatus:'public',login:'public',logout:'session',registerInfo:'session',changePassword:'session',
-  listUsers:'superAdmin',addUser:'superAdmin',saveAccess:'superAdmin',resetPassword:'superAdmin',saveReceiptLogo:'superAdmin',
+  listUsers:'superAdmin',addUser:'superAdmin',saveAccess:'superAdmin',deleteUser:'superAdmin',resetPassword:'superAdmin',saveReceiptLogo:'settings',
   offlineSnapshot:'checkout',offlineCheckout:'checkout',products:['checkout','inventory','overview'],variantOptions:'inventory',addVariantOption:'inventory',saveProduct:'inventory',saveMissingStockCost:'superAdmin',
   scan:'checkout',checkout:'checkout',returnSale:[['checkout','returns']],receipt:[['checkout','returns'],'sales','overview'],
   report:['sales','overview'],exportSales:[['sales','exportSales']],print:['checkout','returns','sales'],saveSettings:'settings'
@@ -53,7 +53,7 @@ async function createApp(pool,{origin,username,password}={}){
   const settingsTask=valid?settings().catch(()=>null):Promise.resolve(null);
   const row=issue(await save(),client);
   if(!valid)return row;
-  try{const config=await settingsTask;if(config)return {...row,previewHtml:formatReceipt(row,config.shop||'Dress Shop',config.receiptLogo,paperOptions[paper])}}catch{}
+  try{const config=await settingsTask;if(config)return {...row,previewHtml:formatReceipt(row,config.shop||'Dress Shop',config.receiptLogo,paperOptions[paper],config.receiptDetails)}}catch{}
   return row
  }
  function reportRange({from,to}){
@@ -69,8 +69,8 @@ async function createApp(pool,{origin,username,password}={}){
  const handlers={
   ...business(pool,auth), ...extensions(pool,auth,db),
   authStatus:()=>auth.status(),login:auth.login,logout:auth.logout,changePassword:auth.changePassword,
-  listUsers:auth.listUsers,addUser:auth.addUser,saveAccess:auth.saveAccess,resetPassword:auth.resetPassword,
-  registerInfo:async()=>{const data=await settings();return {shop:data.shop||'Dress Shop',threshold:data.threshold??2,logoSet:!!data.receiptLogo,receiptLogo:data.receiptLogo||null}},
+  listUsers:auth.listUsers,addUser:auth.addUser,saveAccess:auth.saveAccess,deleteUser:auth.deleteUser,resetPassword:auth.resetPassword,
+  registerInfo:async()=>{const data=await settings();return {shop:data.shop||'Dress Shop',threshold:data.threshold??2,logoSet:!!data.receiptLogo,receiptLogo:data.receiptLogo||null,receiptDetails:data.receiptDetails??{}}},
   offlineSnapshot:async()=>{const [products,data]=await Promise.all([db.products(),settings()]);return {products,settings:data}},
   offlineCheckout:async(data,client)=>{const t=Date.parse(data.offlineCreated);if(!Number.isFinite(t)||t>Date.now()+300000||t<Date.now()-30*86400000)throw Error('Offline sale timestamp requires administrator review.');return issue(await db.checkout(data,null,[],new Date(t).toISOString()),client)},
   products:db.products,variantOptions:db.variantOptions,addVariantOption:db.addVariantOption,saveProduct:db.saveProduct,saveMissingStockCost:db.saveMissingStockCost,
@@ -100,7 +100,14 @@ async function createApp(pool,{origin,username,password}={}){
   saveSettings(data){
    const threshold=Number(data.threshold)
    if(!Number.isInteger(threshold)||threshold<0||threshold>10000)throw Error('Enter a stock alert level from 0 to 10000.')
-   return patchSettings({shop:String(data.shop??'').trim().slice(0,80)||'Dress Shop',threshold})
+   const patch={shop:String(data.shop??'').trim().slice(0,80)||'Dress Shop',threshold}
+   if(data.receiptDetails!==undefined){
+    const limits={phone:60,address:150,email:100,developerName:100,developerPhone:60}
+    patch.receiptDetails=Object.fromEntries(Object.entries(limits).map(([field,limit])=>[
+     field,String(data.receiptDetails?.[field]??'').trim().slice(0,limit)
+    ]))
+   }
+   return patchSettings(patch)
   },
   saveReceiptLogo(logo){
    if(logo!==null){
@@ -117,7 +124,7 @@ async function createApp(pool,{origin,username,password}={}){
    if(!Number.isSafeInteger(id)||id<1||!Object.hasOwn(paperOptions,paper))throw Error('Select a valid receipt and paper size.')
    if(!auth.allows('sales')&&!client.issued.has(id))throw Error('You can print receipts completed in this session.')
    const [row,data]=await Promise.all([db.receipt(id),settings()]);if(row.deleted_at)throw Error('Deleted bills are view only.')
-   return {html:formatReceipt(row,data.shop||'Dress Shop',data.receiptLogo,paperOptions[paper])}
+   return {html:formatReceipt(row,data.shop||'Dress Shop',data.receiptLogo,paperOptions[paper],data.receiptDetails)}
   }
  }
  app.use((req,res,next)=>{

@@ -33,6 +33,15 @@ export function Admin({rpc,run,working,notify}) {
    notify(selected?'Staff access updated.':'Staff account created.')
   })
  }
+ function remove(user){
+  if(!confirm('Delete POS account for '+user.username+'? The username will remain reserved and payroll records will be kept.'))return
+  run(async()=>{
+   await rpc('deleteUser',{username:user.username})
+   if(selected===user.username)edit(null)
+   await reload()
+   notify('Staff account deleted.')
+  })
+ }
  function reset(event){
   event.preventDefault()
   run(async()=>{
@@ -56,7 +65,7 @@ export function Admin({rpc,run,working,notify}) {
     {users.map(user=><div className="activity-row" key={user.username}>
      <span className="metric-icon tone-lilac"><Icon name={user.role==='superAdmin'?'settings':'overview'}/></span><span><strong>{user.username}</strong><small>{user.role==='superAdmin'?'Super Admin':user.permissions.length+' permissions'}</small></span>
      <span className={'stock-tag '+(user.active?'good':'out')}>{user.active?'Active':'Disabled'}</span>
-     {user.role==='staff'&&<button className="link" disabled={working} aria-label={'Edit access for '+user.username} aria-pressed={selected===user.username} onClick={()=>edit(user)}>Edit access</button>}
+     {user.role==='staff'&&<div className="business-toolbar"><button className="link" disabled={working} aria-label={'Edit access for '+user.username} aria-pressed={selected===user.username} onClick={()=>edit(user)}>Edit access</button><button type="button" className="secondary" disabled={working} onClick={()=>remove(user)}>Delete user</button></div>}
     </div>)}
    </section>
    <section className="card">

@@ -14,7 +14,7 @@ function receiptLogoSvg({width,height,data}){
  }
  return '<svg class="receipt-logo" width="'+width+'" height="'+height+'" viewBox="0 0 '+width+' '+height+'" aria-hidden="true"><path d="'+segments.join('')+'"/></svg>'
 }
-function formatReceipt(receipt,shop,logo=null,{page,width}=require('./print-paper.json')['58 mm']) {
+function formatReceipt(receipt,shop,logo=null,{page,width}=require('./print-paper.json')['58 mm'],details={}) {
  const columns=30
  const divider='-'.repeat(columns)
  const tidy=value=>String(value??'').replace(/[\u0000-\u001f\u007f\s]+/g,' ').trim()
@@ -35,7 +35,8 @@ function formatReceipt(receipt,shop,logo=null,{page,width}=require('./print-pape
  const amountRow=(label,value)=>pair(label,cash(value))
  const date=new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(receipt.created)).replace(',','')
  const shopLines=wrap(shop).map(center)
- const heading=[center(date)]
+ const contact=[details.address,details.phone,details.email].flatMap(wrap).map(center)
+ const heading=[...contact,center(date)]
  const receiptNumber='RECEIPT #'+receipt.id
  const boxEdge='+'+'-'.repeat(columns-2)+'+'
  const boxLabel=receiptNumber
@@ -66,6 +67,8 @@ function formatReceipt(receipt,shop,logo=null,{page,width}=require('./print-pape
  if(receipt.total>=0&&receipt.method!=='Card')tender.push(amountRow('Change',receipt.change))
  // A printed tear guide keeps the trailing feed from being trimmed as blank space.
  tender.push(divider,center('Thank You!'))
+ const developer=[details.developerName,details.developerPhone].flatMap(wrap)
+ if(developer.length)tender.push(divider,center('POS developed by'),...developer.map(center))
  const logoMarkup=logo?receiptLogoSvg(logo):''
  const block=rows=>escape(rows.join('\n'))
  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Receipt #${receipt.id}</title><style>
