@@ -134,66 +134,140 @@ export function Finance({rpc,run,working,notify,shop,profile,isAdmin,syncRevisio
  {isAdmin&&<><h3>Manage categories</h3><form className="business-fields" onSubmit={e=>saveForm(e,run,async(d,f)=>{await rpc('saveCategory',{kind:section,name:d.name});f.reset();await load()})}><label>New category<input name="name" required maxLength={60}/></label><button>Add category</button></form>{options.map(c=><div className="activity-row" key={c.name}><span>{c.name}</span><button className="secondary" onClick={()=>run(async()=>{if(confirm('Archive category?')){await rpc('deleteCategory',c);await load()}})}>Delete</button></div>)}</>}</section>
  <section className="card"><ReportHeader title={section+' report'} report={report} print={()=>printReport({shop,title:section+' report',subtitle:report.from+' to '+report.to,columns:cols,records,summary:['Total '+format(sum)],profile})}/><label>Filter category<select value={category} onChange={e=>setCategory(e.target.value)}><option value="">All categories</option>{[...new Set(report.rows.filter(r=>r.kind===section).map(r=>r.category))].map(c=><option key={c}>{c}</option>)}</select></label><div className="business-totals"><strong>Total {format(sum)}</strong><strong>Cash movement balance {format(income-expense)}</strong></div><Table columns={cols} rows={records}/></section></> }</>
 }
-const salaryColumns=['Employee','Month','Base','Bonus','Deduction','Net','Paid on']
+const salaryColumns=['Employee','Month','Base','Overtime / bonus','Advances / deductions','Net','Paid on']
 const salaryRow=row=>[row.name,row.period.slice(0,7),format(row.base),format(row.bonus),format(row.deduction),format(row.net),row.paid_on||'Unpaid']
-export function HRM({rpc,run,working,notify,shop,profile}){
- const [staff,setStaff]=useState([])
- const [editing,setEditing]=useState(null)
+const hours=value=>Math.round(value/60*100)/100
+function overtimeMinutes(value){
+ const minutes=Math.round(Number(value)*60)
+ if(!Number.isInteger(minutes)||minutes<0||minutes>1440)throw Error('Enter overtime between 0 and 24 hours.')
+ return minutes
+}
+function StaffMonth({data}){
+ const estimate=data.estimate
+ return <>
+  <div className="business-totals">
+   <strong>{data.payroll?.paid_on?'Paid salary':'Current salary estimate'} {format(estimate.net)}</strong>
+   <span>Base {format(estimate.base)}</span><span>Overtime {format(estimate.bonus)}</span>
+   <span>Advances {format(data.advances.reduce((sum,row)=>sum+row.amount,0))}</span>
+   <span>{data.attendance.length} days present · {hours(data.attendance.reduce((sum,row)=>sum+row.overtime_minutes,0))} overtime hours</span>
+  </div>
+  <h3>Attendance</h3><Table columns={['Present on','Extra hours']} rows={data.attendance.map(row=>[row.day,hours(row.overtime_minutes)])}/>
+  <h3>Salary advances</h3><Table columns={['Paid on','Amount','Note']} rows={data.advances.map(row=>[row.day,format(row.amount),row.note||'—'])}/>
+ </>
+}
+export function HRM({rpc,run,working,notify,shop,profile,isAdmin,message}){
+ const [staff,setStaff]=useState([]),[roles,setRoles]=useState([]),[accounts,setAccounts]=useState([])
+ const [editing,setEditing]=useState(null),[jobRole,setJobRole]=useState(''),[payType,setPayType]=useState('monthly')
+ const [employee,setEmployee]=useState(null),[period,setPeriod]=useState(month),[detail,setDetail]=useState(null)
  const report=useRange(rpc,'getPayroll')
  const loadStaff=()=>rpc('getStaff').then(setStaff)
- useEffect(()=>{loadStaff().catch(error=>notify(error.message,true))},[])
- const records=report.rows.map(salaryRow)
- const paid=report.rows.reduce((sum,row)=>sum+(row.paid_on?row.net:0),0)
- const due=report.rows.reduce((sum,row)=>sum+(!row.paid_on?row.net:0),0)
+ useEffect(()=>{Promise.all([loadStaff(),rpc('listStaffRoles').then(setRoles),rpc('staffOptions').then(setAccounts)]).catch(error=>notify(error.message,true))},[])
+ const [showArchived,setShowArchived]=useState(false)
+ const payrollDialog=useRef(null)
+ const advanceToken=useRef(null)
+ const detailKey=employee+'|'+period
+ const loadDetail=()=>rpc('staffMonth',{employee,period:period+'-01'}).then(data=>setDetail({key:detailKey,data}))
+ useEffect(()=>{
+  if(!employee||!period)return
+  let active=true
+  rpc('staffMonth',{employee,period:period+'-01'}).then(data=>{if(active)setDetail({key:detailKey,data})}).catch(error=>{if(active)notify(error.message,true)})
+  return()=>{active=false}
+ },[employee,period])
+ const current=detail?.key===detailKey?detail.data:null
+ const selected=staff.find(row=>row.id===employee)
+ useEffect(()=>{if(selected&&payrollDialog.current&&!payrollDialog.current.open)payrollDialog.current.showModal()},[selected])
+ function archive(row){
+  if(!confirm('Archive '+row.name+'? Attendance, salary and Finance history will be kept.'))return
+  run(async()=>{
+   await rpc('deleteEmployee',{id:row.id})
+   if(editing?.id===row.id)edit(null)
+   if(employee===row.id&&payrollDialog.current?.open)payrollDialog.current.close()
+   await loadStaff()
+   notify('Employee archived.')
+  })
+ }
+ const edit=row=>{setEditing(row);setJobRole(row?.job_role??'');setPayType(row?.pay_type??'monthly')}
+ const printSalary=(row,summary=[])=>printReport({shop,title:'Salary report',subtitle:row.period.slice(0,7),columns:salaryColumns,records:[salaryRow(row)],summary:[...(row.generated?[row.attendance_days+' days present · '+hours(row.overtime_minutes)+' overtime hours']:[]),...summary],profile})
+ const pay=(row)=>row.paid_on?null:<form className="business-pay" onSubmit={e=>saveForm(e,run,async data=>{
+  if(!confirm('Mark this salary paid? Attendance and advances for this employee and month will be locked.'))return
+  await rpc('paySalary',{id:row.id,day:data.day});await report.reload();if(employee&&period)await loadDetail();notify('Salary marked paid.')
+ })}><input aria-label="Salary payment date" type="date" name="day" defaultValue={dayKey()} max={dayKey()} required/><button disabled={working}>Mark paid</button></form>
+ const linkedAccounts=accounts.filter(account=>account.username.toLowerCase()===editing?.login||(account.active&&!staff.some(row=>row.login===account.username.toLowerCase())))
  return <>
   <section className="card"><h2>{editing?'Edit employee':'Add employee'}</h2>
    <form key={editing?.id??'new'} className="business-fields" onSubmit={e=>saveForm(e,run,async(data,form)=>{
-    await rpc('saveEmployee',{...data,id:editing?.id,base_salary:cents(data.salary),active:data.active==='true'})
-    form.reset();setEditing(null);await loadStaff();notify('Employee saved.')
+    await rpc('saveEmployee',{...data,id:editing?.id,job_role:jobRole?Number(jobRole):null,pay_type:payType,base_salary:cents(data.salary),overtime_rate:cents(data.overtime),active:data.active==='true'})
+    form.reset();edit(null);await loadStaff();if(editing?.id===employee&&period)await loadDetail();notify('Employee saved.')
    })}>
-    <label>Name<input name="name" required defaultValue={editing?.name}/></label>
-    <label>POS username<input name="login" defaultValue={editing?.login??''} placeholder="Existing login, optional"/></label>
-    <label>Job title<input name="title" required defaultValue={editing?.title}/></label>
+    <label>Name<input name="name" required maxLength={100} defaultValue={editing?.name}/></label>
+    <label>POS username<select name="login" defaultValue={editing?.login??''} onChange={e=>{
+     const account=accounts.find(row=>row.username.toLowerCase()===e.target.value)
+     if(account?.jobRole)setJobRole(account.jobRole)
+    }}><option value="">No POS account</option>{editing?.login&&!linkedAccounts.some(row=>row.username.toLowerCase()===editing.login)&&<option value={editing.login}>{editing.login}</option>}{linkedAccounts.map(row=><option key={row.username} value={row.username.toLowerCase()}>{row.username}</option>)}</select></label>
+    <label>Job role<select required={!editing||!!editing.job_role} value={jobRole} onChange={e=>setJobRole(e.target.value)}><option value="">{editing?.title??'Select role'}</option>{roles.map(role=><option key={role.id} value={role.id}>{role.name}</option>)}</select></label>
     <label>Phone<input name="phone" type="tel" defaultValue={editing?.phone}/></label>
     <label>Joined<input name="joined" type="date" required defaultValue={editing?.joined??dayKey()}/></label>
-    <label>Base salary (Rs.)<input name="salary" inputMode="decimal" required defaultValue={editing?editing.base_salary/100:''}/></label>
+    <label>Pay type<select value={payType} onChange={e=>setPayType(e.target.value)}><option value="monthly">Monthly salary</option><option value="daily">Daily salary</option></select></label>
+    <label>{payType==='daily'?'Daily salary':'Monthly salary'} (Rs.)<input name="salary" inputMode="decimal" required defaultValue={editing?editing.base_salary/100:''}/></label>
+    <label>Extra hours rate (Rs. per hour)<input name="overtime" inputMode="decimal" required defaultValue={editing?editing.overtime_rate/100:'0'}/></label>
     <label>Status<select name="active" defaultValue={editing?.active===false?'false':'true'}><option value="true">Active</option><option value="false">Inactive</option></select></label>
-    <button disabled={working}>Save employee</button>{editing&&<button type="button" onClick={()=>setEditing(null)}>Cancel</button>}
+    <label>Bank (optional)<input name="bank_name" maxLength={100} defaultValue={editing?.bank_name}/></label>
+    <label>Branch (optional)<input name="bank_branch" maxLength={100} defaultValue={editing?.bank_branch}/></label>
+    <label>Account holder (optional)<input name="bank_holder" maxLength={100} defaultValue={editing?.bank_holder}/></label>
+    <label>Account number (optional)<input name="bank_account" maxLength={64} defaultValue={editing?.bank_account}/></label>
+    <button disabled={working}>Save employee</button>{editing&&<button type="button" onClick={()=>edit(null)}>Cancel</button>}
    </form>
-   <Table columns={['Employee','POS account','Job title','Phone','Status','']} rows={staff.map(row=>[row.name,row.login??'—',row.title,row.phone||'—',row.active?'Active':'Inactive',<button type="button" onClick={()=>setEditing(row)}>Edit</button>])}/>
+   <button type="button" className="secondary" aria-pressed={showArchived} onClick={()=>setShowArchived(value=>!value)}>{showArchived?'Hide archived employees':'Show archived employees'}</button>
+   <Table columns={['Employee','POS account','Job role','Pay type','Rate','Extra hours rate','Status','Actions']} rows={staff.filter(row=>showArchived||!row.archived_at).map(row=>[row.name,row.login??'—',row.title,row.pay_type==='daily'?'Daily':'Monthly',format(row.base_salary),format(row.overtime_rate),row.archived_at?'Archived':row.active?'Active':'Inactive',<div className="business-toolbar"><button type="button" onClick={()=>setEmployee(row.id)}>View payroll</button>{!row.archived_at&&<><button type="button" className="secondary" onClick={()=>edit(row)}>Edit</button>{isAdmin&&<button type="button" className="secondary" disabled={working} onClick={()=>archive(row)}>Delete employee</button>}</>}</div>])}/>
   </section>
-  <section className="card"><h2>Prepare monthly salary</h2>
-   <form className="business-fields" onSubmit={e=>saveForm(e,run,async(data,form)=>{
-    await rpc('savePayroll',{employee:Number(data.employee),period:data.period+'-01',bonus:cents(data.bonus),deduction:cents(data.deduction)})
-    form.reset();await report.reload();notify('Salary prepared.')
-   })}>
-    <label>Employee<select name="employee" required><option value="">Select employee</option>{staff.filter(row=>row.active).map(row=><option key={row.id} value={row.id}>{row.name}</option>)}</select></label>
-    <label>Salary month<input name="period" type="month" defaultValue={month()} required/></label>
-    <label>Bonus (Rs.)<input name="bonus" inputMode="decimal"/></label>
-    <label>Deduction (Rs.)<input name="deduction" inputMode="decimal"/></label>
-    <button disabled={working}>Create salary</button>
-   </form>
-  </section>
-  <section className="card"><ReportHeader title="Salary report" report={report} print={()=>printReport({shop,title:'Salary report',subtitle:report.from+' to '+report.to,columns:salaryColumns,records,summary:['Paid '+format(paid),'Unpaid '+format(due)],profile})}/>
-   <div className="business-totals"><strong>Paid {format(paid)}</strong><strong>Unpaid {format(due)}</strong></div>
-   <Table columns={[...salaryColumns,'']} rows={report.rows.map(row=>[...salaryRow(row),row.paid_on?'':<form className="business-pay" onSubmit={e=>saveForm(e,run,async data=>{
-    await rpc('paySalary',{id:row.id,day:data.day});await report.reload();notify('Salary payment saved.')
-   })}><input aria-label="Salary payment date" type="date" name="day" defaultValue={dayKey()} required/><button disabled={working}>Mark paid</button></form>])}/>
+  {selected&&<dialog ref={payrollDialog} className="receipt-preview payroll-preview" aria-labelledby="payroll-preview-title" onClose={()=>setEmployee(null)}>
+   <section className="payroll-preview-content">
+   <div className="business-toolbar"><h2 id="payroll-preview-title">{selected.name} · Payroll</h2><button type="button" className="secondary" onClick={()=>payrollDialog.current.close()}>Close preview</button><label>Salary month<input type="month" value={period} onChange={e=>setPeriod(e.target.value)}/></label></div>
+   {message?.error&&<p className="bad" role="alert">{message.text}</p>}
+   {current&&<>
+    <StaffMonth data={current}/>
+    {selected.active&&!current.payroll?.paid_on&&<>
+     <form key={'attendance'+detailKey} className="business-fields" onSubmit={e=>saveForm(e,run,async data=>{
+      await rpc('markStaffAttendance',{employee,day:data.day,minutes:overtimeMinutes(data.overtime)});await loadDetail();notify('Attendance saved.')
+     })}><label>Attendance date<input name="day" type="date" defaultValue={period===month()?dayKey():period+'-01'} max={dayKey()} required/></label><label>Extra hours<input type="number" name="overtime" min="0" max="24" step="0.01" defaultValue="0" required/></label><button disabled={working}>Save attendance</button></form>
+     <form key={'advance'+detailKey} className="business-fields" onSubmit={e=>saveForm(e,run,async(data,form)=>{
+      const payload={employee,day:data.day,amount:cents(data.amount),note:data.note}
+      const key=JSON.stringify(payload)
+      if(advanceToken.current?.key!==key)advanceToken.current={key,token:crypto.randomUUID()}
+      await rpc('recordAdvance',{...payload,token:advanceToken.current.token});advanceToken.current=null;form.reset();await loadDetail();notify('Salary advance recorded.')
+     })}><label>Advance payment date<input name="day" type="date" defaultValue={period===month()?dayKey():period+'-01'} max={dayKey()} required/></label><label>Advance (Rs.)<input name="amount" inputMode="decimal" required/></label><label>Note<input name="note" maxLength={180}/></label><button disabled={working}>Record advance</button></form>
+    </>}
+    <div className="business-toolbar">
+     {current.payroll?.paid_on?<button onClick={()=>printSalary({...current.payroll,name:selected.name})}>Print salary report</button>:<button disabled={working} onClick={()=>run(async()=>{
+      const row=await rpc('savePayroll',{employee,period:period+'-01'})
+      await Promise.all([loadDetail(),report.reload()]);printSalary(row)
+     })}>Generate salary report</button>}
+     {current.payroll&&pay(current.payroll)}
+    </div>
+   </>}
+   </section>
+  </dialog>}
+  <section className="card"><ReportHeader title="Salary reports" report={report} print={()=>printReport({shop,title:'Salary reports',subtitle:report.from+' to '+report.to,columns:salaryColumns,records:report.rows.map(salaryRow),summary:[],profile})}/>
+   <Table columns={[...salaryColumns,'Actions']} rows={report.rows.map(row=>[...salaryRow(row),<div className="business-toolbar"><button className="secondary" onClick={()=>printSalary(row)}>Print</button>{pay(row)}</div>])}/>
   </section>
  </>
 }
-export function StaffDesk({rpc,shop,profile}){
- const [result,setResult]=useState(null)
- const [error,setError]=useState('')
- useEffect(()=>{rpc('myStaff').then(setResult).catch(error=>setError(error.message))},[])
+export function StaffDesk({rpc,run,working,notify}){
+ const [result,setResult]=useState(null),[error,setError]=useState(''),[overtime,setOvertime]=useState('0')
+ function show(data){
+  setResult(data)
+  setOvertime(String(hours(data.attendance?.find(row=>row.day===data.day)?.overtime_minutes??0)))
+ }
+ useEffect(()=>{rpc('myStaff').then(show).catch(error=>setError(error.message))},[])
  const employee=result?.profile
- const columns=salaryColumns.slice(1)
- const rows=(result?.payroll??[]).map(row=>salaryRow(row).slice(1))
  return <section className="card"><h2>My staff dashboard</h2>
   {error?<p className="bad">{error}</p>:!result?<p>Loading…</p>:!employee?<p>Ask HR to link your employee profile to your POS username.</p>:<>
-   <p><strong>{employee.name}</strong> · {employee.title}</p><p>Joined {employee.joined} · Base salary {format(employee.base_salary)}</p>
-   <div className="business-toolbar"><button onClick={()=>printReport({shop,title:'Salary history',subtitle:employee.name,columns,records:rows,summary:[],profile})}>Print salary history</button></div>
-   <Table columns={columns} rows={rows}/>
+   <p><strong>{employee.name}</strong> · {employee.title} · {format(employee.base_salary)} per {employee.pay_type==='daily'?'day':'month'}</p>
+   {!result.payroll?.paid_on&&<form className="business-fields" onSubmit={e=>saveForm(e,run,async()=>{
+    await rpc('markMyAttendance',{minutes:overtimeMinutes(overtime)});show(await rpc('myStaff'));notify('Attendance saved.')
+   })}><label>Extra hours for {result.day}<input type="number" min="0" max="24" step="0.01" required value={overtime} onChange={e=>setOvertime(e.target.value)}/></label><button disabled={working}>Mark attendance</button></form>}
+   <StaffMonth data={result}/>
+   <h3>Salary history</h3><Table columns={salaryColumns.slice(1)} rows={result.history.map(row=>salaryRow(row).slice(1))}/>
   </>}
  </section>
 }

@@ -33,7 +33,37 @@ async function prepareLogo(file){
 
 export function ShopLogo({logo}){
  const ref=React.useRef(null)
- React.useEffect(()=>{if(!logo||!ref.current)return;try{const {width,height,data}=logo;const bytes=atob(data);const ctx=ref.current.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,width,height);ctx.fillStyle='black';for(let i=0;i<width*height;i++)if(bytes.charCodeAt(i>>3)&(128>>(i%8)))ctx.fillRect(i%width,Math.floor(i/width),1,1)}catch{}},[logo])
+ React.useEffect(()=>{
+  if(!logo||!ref.current)return
+  const {width,height,data}=logo
+  const bytes=atob(data)
+  const ctx=ref.current.getContext('2d')
+  const bitmap=ctx.createImageData(width,height)
+  const size=width*height
+  const exterior=new Uint8Array(size)
+  const queue=[]
+  const black=index=>bytes.charCodeAt(index>>3)&(128>>(index%8))
+  function mark(index){
+   if(exterior[index]||black(index))return
+   exterior[index]=1
+   queue.push(index)
+  }
+  for(let x=0;x<width;x++){mark(x);mark(size-width+x)}
+  for(let y=0;y<height;y++){mark(y*width);mark(y*width+width-1)}
+  for(let cursor=0;cursor<queue.length;cursor++){
+   const index=queue[cursor]
+   if(index%width>0)mark(index-1)
+   if(index%width<width-1)mark(index+1)
+   if(index>=width)mark(index-width)
+   if(index<size-width)mark(index+width)
+  }
+  for(let index=0;index<size;index++){
+   if(exterior[index])continue
+   const shade=black(index)?0:255
+   bitmap.data.set([shade,shade,shade,255],index*4)
+  }
+  ctx.putImageData(bitmap,0,0)
+ },[logo])
  if(!logo)return null
  return <canvas className="shop-logo" ref={ref} width={logo.width} height={logo.height} role="img" aria-label="Shop logo"/>
 }

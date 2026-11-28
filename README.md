@@ -43,7 +43,7 @@ Use the Supabase dashboard or a database dump for production backups. Desktop ba
 
 ## Finance, HRM and goods received
 
-Run `business.sql` in Supabase SQL Editor after `schema.sql`. If you already use the web POS, run only `business.sql` and redeploy. This adds tables alongside the existing data.
+For current Supabase setup and existing database upgrades, follow [V11-UPGRADE.md](V11-UPGRADE.md).
 
 - **Finance** records additional income and expenses. Its date-filtered report combines manual entries with POS sales/refunds, paid salaries and supplier payments. Unpaid GRN balances appear in the GRN report. Avoid entering those automatic amounts again as manual entries.
 - **HRM** manages employee profiles and monthly salary records with base salary, bonus, deduction and paid date. Create staff login accounts under **Super Admin** and enter the matching POS username on each employee profile. **Staff Dashboard** shows the signed-in employee's own details and salary history.

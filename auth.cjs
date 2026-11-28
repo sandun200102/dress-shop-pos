@@ -86,6 +86,11 @@ async function localAuth(pool) {
   }
   attempts=0
  }
+ async function validateJobRole(value) {
+   if(value==null)return null
+   if(!Number.isSafeInteger(value)||value<1||!(await pool.query('SELECT 1 FROM staff_roles WHERE id=$1',[value])).rows.length)throw Error('Select a valid job role.')
+   return value
+  }
  return {
   withSession:(state,action)=>contexts.run(state,action),
   status:()=>({configured:accounts.size>0,signedIn:!!session(),user:session()?publish(session()):null}),
@@ -128,23 +133,27 @@ async function localAuth(pool) {
    },{checkCooldown:true})
   },
   confirmAdmin(password) { return restricted(async()=>{requireAdmin();await verify(session(),password)},{checkCooldown:true}) },
+  staffOptions() {
+   return [...accounts.values()].filter(user=>user.role==='staff').map(({username,active,jobRole})=>({username,active,jobRole}))
+  },
   listUsers() {
    requireAdmin()
-   return [...accounts.values()].map(publish)
+   return [...accounts.values()].map(user=>({...publish(user),jobRole:user.jobRole??null}))
   },
-  addUser({username,password,permissions}) {
+  addUser({username,password,permissions,jobRole}) {
    return restricted(async()=>{
     requireAdmin()
     const name=usernameValue(username)
     if (accounts.has(usernameKey(name))) throw Error('That username is already in use.')
-    await saveUser(await withPassword({username:name,role:'staff',active:true,permissions:permissionsFrom(permissions)},password))
+    await saveUser(await withPassword({username:name,role:'staff',active:true,jobRole:await validateJobRole(jobRole),permissions:permissionsFrom(permissions)},password))
    })
   },
-  saveAccess({username,permissions,active}) {
+  saveAccess({username,permissions,active,jobRole}) {
    return restricted(async()=>{
     requireAdmin()
     if (typeof active!=='boolean') throw Error('Select an account status.')
-    await saveUser({...staff(username),permissions:permissionsFrom(permissions),active})
+    const user=staff(username)
+    await saveUser({...user,jobRole:jobRole===undefined?user.jobRole:await validateJobRole(jobRole),permissions:permissionsFrom(permissions),active})
    })
   },
   resetPassword({username,password}) {

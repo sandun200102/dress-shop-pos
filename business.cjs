@@ -28,8 +28,8 @@ async function transaction(pool,fn){
  finally{client.release()}
 }
 const permissions={
- getFinance:'finance',addCashEntry:'finance',getStaff:'hrm',saveEmployee:'hrm',getPayroll:'hrm',savePayroll:'hrm',paySalary:'hrm',
- myStaff:'session',grnProducts:'grn',getGrns:'grn',addGrn:'grn',getGrn:'grn',payGrn:'grn'
+ getFinance:'finance',addCashEntry:'finance',getStaff:'hrm',saveEmployee:'hrm',deleteEmployee:'superAdmin',getPayroll:'hrm',savePayroll:'hrm',paySalary:'hrm',
+ listStaffRoles:['hrm','superAdmin'],saveStaffRole:'superAdmin',staffOptions:'hrm',staffMonth:'hrm',markStaffAttendance:'hrm',markMyAttendance:'session',recordAdvance:'hrm',myStaff:'session',grnProducts:'grn',getGrns:'grn',addGrn:'grn',getGrn:'grn',payGrn:'grn'
 }
 
 function business(pool,auth){
@@ -39,6 +39,47 @@ function business(pool,auth){
   if(typeof value!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value))throw Error('Refresh the form and try again.')
   return value
  }
+ const today=()=>new Date(Date.now()+19800000).toISOString().slice(0,10)
+ const salaryMonth=value=>{
+  const period=date(value)
+  if(!period.endsWith('-01'))throw Error('Select a salary month.')
+  return period
+ }
+ const employeeLock=async(client,employee)=>{
+  const {rows:[entry]}=await client.query('SELECT *,joined::text FROM employees WHERE id=$1 FOR UPDATE',[id(employee)])
+  if(!entry)throw Error('Select an employee.')
+  return entry
+ }
+ const ensureOpen=async(client,employee,period)=>{
+  if((await client.query('SELECT 1 FROM payroll WHERE employee=$1 AND period=$2 AND paid_on IS NOT NULL',[employee,period])).rows.length)throw Error('This salary month is already paid.')
+ }
+ async function staffMonth(client,employee,period){
+  const args=[employee.id,period]
+  const {rows:attendance}=await client.query(`SELECT day::text,overtime_minutes FROM staff_attendance
+   WHERE employee=$1 AND day >= $2::date AND day < $2::date + interval '1 month' ORDER BY day`,args)
+  const {rows:advances}=await client.query(`SELECT id,day::text,amount,note FROM staff_advances
+   WHERE employee=$1 AND day >= $2::date AND day < $2::date + interval '1 month' ORDER BY day,id`,args)
+  const {rows:[payroll]}=await client.query('SELECT *,paid_on::text,period::text,base+bonus-deduction AS net FROM payroll WHERE employee=$1 AND period=$2',args)
+  const overtime_minutes=attendance.reduce((sum,row)=>sum+row.overtime_minutes,0)
+  const attendance_days=attendance.length
+  const base=employee.pay_type==='daily'?employee.base_salary*attendance_days:employee.base_salary
+  const bonus=Math.round(employee.overtime_rate*overtime_minutes/60)
+  const deduction=advances.reduce((sum,row)=>sum+row.amount,0)
+  const draft={base,bonus,deduction,net:base+bonus-deduction,overtime_minutes,attendance_days}
+  return {attendance,advances,payroll:payroll??null,estimate:payroll?.paid_on?payroll:draft}
+ }
+ const markAttendance=(data,self)=>transaction(pool,async client=>{
+  const day=self?today():date(data.day)
+  const month=day.slice(0,7)+'-01'
+  if(day>today())throw Error('Attendance cannot be marked in advance.')
+  const employee=await employeeLock(client,self?(await client.query('SELECT id FROM employees WHERE login=$1 AND active',[actor().toLowerCase()])).rows[0]?.id:data.employee)
+  if(!employee.active||day<employee.joined)throw Error('Attendance date is outside active employment.')
+  if(self&&employee.login!==actor().toLowerCase())throw Error('Your payroll account link changed. Reload the dashboard.')
+  await ensureOpen(client,employee.id,month)
+  if(!Number.isInteger(data.minutes)||data.minutes<0||data.minutes>1440)throw Error('Enter overtime between 0 and 24 hours.')
+  await client.query(`INSERT INTO staff_attendance(employee,day,overtime_minutes) VALUES($1,$2,$3)
+   ON CONFLICT(employee,day) DO UPDATE SET overtime_minutes=excluded.overtime_minutes`,[employee.id,day,data.minutes])
+ })
  const grnRows=async bounds=>rows(`SELECT g.id,g.day::text,g.supplier,g.supplier_id,g.invoice,g.total,g.method,g.actor,
  COALESCE(p.amount,0)::bigint AS paid,(g.total-COALESCE(p.amount,0))::bigint AS balance
  FROM grns g LEFT JOIN (SELECT grn,SUM(amount) amount FROM grn_payments GROUP BY grn) p ON p.grn=g.id
@@ -49,6 +90,7 @@ function business(pool,auth){
    UNION ALL SELECT (created AT TIME ZONE 'Asia/Colombo')::date,CASE WHEN total>=0 THEN 'Income' ELSE 'Expense' END,
     'POS sales', 'Receipt #'||id, abs(total) FROM sales WHERE deleted_at IS NULL AND (created AT TIME ZONE 'Asia/Colombo')::date BETWEEN $1 AND $2
    UNION ALL SELECT paid_on,'Expense','Salary','Payroll #'||id,base+bonus-deduction FROM payroll WHERE paid_on BETWEEN $1 AND $2
+   UNION ALL SELECT day,'Expense','Salary advance','Advance #'||id,amount FROM staff_advances WHERE day BETWEEN $1 AND $2
    UNION ALL SELECT day,'Expense','GRN payment','GRN #'||grn,amount FROM grn_payments WHERE day BETWEEN $1 AND $2
   ) entry ORDER BY day DESC,category,note`,range(data)),
   addCashEntry:async data=>{
@@ -56,37 +98,86 @@ function business(pool,auth){
    if(!(await rows('SELECT 1 FROM finance_categories WHERE kind=$1 AND name=$2 AND active',[data.kind,data.category])).length)throw Error('Select an active category.')
    await rows('INSERT INTO cash_entries(day,kind,category,note,amount,actor) VALUES($1,$2,$3,$4,$5,$6)',[date(data.day),data.kind,text(data.category,60),text(data.note,180,false),amount(data.amount),actor()])
   },
-  getStaff:()=>rows('SELECT id,name,login,title,phone,joined::text,base_salary,active FROM employees ORDER BY name,id'),
-  saveEmployee:async data=>{
+  listStaffRoles:()=>rows('SELECT id,name FROM staff_roles ORDER BY name'),
+  saveStaffRole:data=>rows('INSERT INTO staff_roles(name) VALUES($1)',[text(data.name,80)]),
+  staffOptions:()=>auth.staffOptions(),
+  getStaff:()=>rows('SELECT e.*,e.joined::text,COALESCE(r.name,e.title) AS title FROM employees e LEFT JOIN staff_roles r ON r.id=e.job_role ORDER BY e.name,e.id'),
+  deleteEmployee:data=>transaction(pool,async client=>{
+   const employee=await employeeLock(client,data.id)
+   if(employee.archived_at)return
+   await client.query('UPDATE employees SET archived_at=now(),active=false,login=NULL WHERE id=$1',[employee.id])
+  }),
+  saveEmployee:data=>transaction(pool,async client=>{
    const login=text(data.login,40,false).toLowerCase()||null
-   if(login&&!/^[a-z0-9._-]{3,40}$/.test(login))throw Error('Enter the staff login username or leave it blank.')
-   const fields=[text(data.name,100),login,text(data.title,80),text(data.phone,40,false),date(data.joined),amount(data.base_salary,0),data.active!==false]
-   if(data.id){
-    const updated=await rows('UPDATE employees SET name=$1,login=$2,title=$3,phone=$4,joined=$5,base_salary=$6,active=$7 WHERE id=$8 RETURNING id',[...fields,id(data.id)])
-    if(!updated.length)throw Error('Employee not found.')
-   }else await rows('INSERT INTO employees(name,login,title,phone,joined,base_salary,active) VALUES($1,$2,$3,$4,$5,$6,$7)',fields)
-  },
-  getPayroll:data=>rows(`SELECT p.id,e.name,p.period::text,p.base,p.bonus,p.deduction,(p.base+p.bonus-p.deduction) net,p.paid_on::text
+   const previous=data.id?await employeeLock(client,data.id):null
+   if(previous?.archived_at)throw Error('Archived employees cannot be edited.')
+   if(login&&login!==previous?.login&&!auth.staffOptions().some(user=>user.active&&user.username.toLowerCase()===login))throw Error('Select an active staff account.')
+   const jobRole=data.job_role==null?null:id(data.job_role)
+   const {rows:[role]}=jobRole?await client.query('SELECT name FROM staff_roles WHERE id=$1',[jobRole]):{rows:[]}
+   if(jobRole&&!role)throw Error('Select an existing job role.')
+   if(!['monthly','daily'].includes(data.pay_type))throw Error('Select a pay type.')
+   const fields=[text(data.name,100),login,role?.name??text(previous?.title,80),text(data.phone,40,false),date(data.joined),amount(data.base_salary,0),data.active!==false,jobRole,data.pay_type,amount(data.overtime_rate,0),text(data.bank_name,100,false),text(data.bank_branch,100,false),text(data.bank_account,64,false),text(data.bank_holder,100,false)]
+   if(previous){
+    await client.query(`UPDATE employees SET name=$1,login=$2,title=$3,phone=$4,joined=$5,base_salary=$6,active=$7,job_role=$8,pay_type=$9,overtime_rate=$10,bank_name=$11,bank_branch=$12,bank_account=$13,bank_holder=$14 WHERE id=$15`,[...fields,previous.id])
+   }else await client.query(`INSERT INTO employees(name,login,title,phone,joined,base_salary,active,job_role,pay_type,overtime_rate,bank_name,bank_branch,bank_account,bank_holder) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,fields)
+  }),
+  getPayroll:data=>rows(`SELECT p.id,e.name,p.period::text,p.base,p.bonus,p.deduction,p.generated,p.attendance_days,p.overtime_minutes,(p.base+p.bonus-p.deduction) net,p.paid_on::text
     FROM payroll p JOIN employees e ON e.id=p.employee WHERE p.period BETWEEN $1 AND $2 ORDER BY p.period DESC,p.id DESC`,range(data)),
-  savePayroll:async data=>{
-   const period=date(data.period)
-   if(!period.endsWith('-01'))throw Error('Select a salary month.')
-   const bonus=amount(data.bonus,0),deduction=amount(data.deduction,0)
-   const [employee]=await rows('SELECT base_salary FROM employees WHERE id=$1 AND active',[id(data.employee)])
-   if(!employee)throw Error('Select an active employee.')
-   if(deduction>employee.base_salary+bonus)throw Error('Deduction is greater than the gross salary.')
-   await rows('INSERT INTO payroll(employee,period,base,bonus,deduction) VALUES($1,$2,$3,$4,$5)',[data.employee,period,employee.base_salary,bonus,deduction])
-  },
-  paySalary:async data=>{
-   const paid=await rows('UPDATE payroll SET paid_on=$1 WHERE id=$2 AND paid_on IS NULL AND period<=$1 RETURNING id',[date(data.day),id(data.id)])
-   if(!paid.length)throw Error('Salary is already paid, missing, or dated before its payroll period.')
-  },
-  myStaff:async()=>{
-   const [profile]=await rows('SELECT id,name,title,joined::text,base_salary FROM employees WHERE login=$1 AND active',[actor().toLowerCase()])
-   if(!profile)return {profile:null,payroll:[]}
-   const payroll=await rows('SELECT id,period::text,base,bonus,deduction,base+bonus-deduction AS net,paid_on::text FROM payroll WHERE employee=$1 ORDER BY period DESC',[profile.id])
-   return {profile,payroll}
-  },
+  staffMonth:data=>transaction(pool,async client=>staffMonth(client,await employeeLock(client,data.employee),salaryMonth(data.period))),
+  markStaffAttendance:data=>markAttendance(data,false),
+  markMyAttendance:data=>markAttendance(data,true),
+  recordAdvance:data=>transaction(pool,async client=>{
+   const employee=await employeeLock(client,data.employee)
+   const day=date(data.day)
+   const key=token(data.token)
+   const {rows:[previous]}=await client.query('SELECT employee,day::text,amount,note,actor FROM staff_advances WHERE token=$1',[key])
+   const advance=amount(data.amount),note=text(data.note,180,false)
+   if(previous){
+    if(previous.employee!==employee.id||previous.day!==day||previous.amount!==advance||previous.note!==note||previous.actor!==actor())throw Error('This advance reference has already been used.')
+    return
+   }
+   if(!employee.active||day>today()||day<employee.joined)throw Error('Select a valid advance payment date for this employee.')
+   await ensureOpen(client,employee.id,day.slice(0,7)+'-01')
+   await client.query('INSERT INTO staff_advances(employee,day,amount,note,actor,token) VALUES($1,$2,$3,$4,$5,$6)',[employee.id,day,advance,note,actor(),key])
+  }),
+  savePayroll:data=>transaction(pool,async client=>{
+   const period=salaryMonth(data.period)
+   const employee=await employeeLock(client,data.employee)
+   if(period>today()||period.slice(0,7)<employee.joined.slice(0,7))throw Error('Select a salary month within employment.')
+   await ensureOpen(client,employee.id,period)
+   const {estimate}=await staffMonth(client,employee,period)
+   if(estimate.net<0)throw Error('Advances exceed earnings for this month. Salary cannot be finalized yet.')
+   const {rows:[payroll]}=await client.query(`INSERT INTO payroll(employee,period,base,bonus,deduction,generated,attendance_days,overtime_minutes) VALUES($1,$2,$3,$4,$5,true,$6,$7)
+     ON CONFLICT(employee,period) DO UPDATE SET base=excluded.base,bonus=excluded.bonus,deduction=excluded.deduction,generated=true,attendance_days=excluded.attendance_days,overtime_minutes=excluded.overtime_minutes
+     RETURNING id,period::text,base,bonus,deduction,base+bonus-deduction AS net,attendance_days,overtime_minutes,generated,paid_on::text`,[employee.id,period,estimate.base,estimate.bonus,estimate.deduction,estimate.attendance_days,estimate.overtime_minutes])
+   return {...payroll,name:employee.name}
+  }),
+  paySalary:data=>transaction(pool,async client=>{
+   const day=date(data.day)
+   const {rows:[entry]}=await client.query('SELECT employee FROM payroll WHERE id=$1',[id(data.id)])
+   if(!entry)throw Error('Salary record not found.')
+   const employee=await employeeLock(client,entry.employee)
+   const {rows:[row]}=await client.query('SELECT *,period::text,paid_on::text FROM payroll WHERE id=$1',[data.id])
+   if(row.paid_on||day<row.period||day>today())throw Error('Salary is already paid or the payment date is invalid.')
+   if(row.generated){
+    const {estimate,advances,attendance}=await staffMonth(client,employee,row.period)
+    if(['base','bonus','deduction','attendance_days','overtime_minutes'].some(key=>row[key]!==estimate[key]))throw Error('Salary inputs changed. Generate the report again before marking paid.')
+    if([...advances,...attendance].some(entry=>entry.day>day))throw Error('Payment date must be on or after the attendance and advance dates.')
+   }else if((await staffMonth(client,employee,row.period)).advances.length){
+    throw Error('Generate the report to deduct the recorded advances before marking paid.')
+   }
+   await client.query('UPDATE payroll SET paid_on=$1 WHERE id=$2',[day,row.id])
+  }),
+  myStaff:()=>transaction(pool,async client=>{
+   const {rows:[linked]}=await client.query('SELECT id FROM employees WHERE login=$1 AND active',[actor().toLowerCase()])
+   if(!linked)return {profile:null,payroll:[]}
+   const employee=await employeeLock(client,linked.id)
+   if(!employee.active||employee.login!==actor().toLowerCase())return {profile:null,payroll:[]}
+   const {rows:payroll}=await client.query('SELECT id,period::text,base,bonus,deduction,base+bonus-deduction AS net,paid_on::text,generated,attendance_days,overtime_minutes FROM payroll WHERE employee=$1 ORDER BY period DESC',[employee.id])
+   const {id:employeeId,name,title,base_salary,pay_type,overtime_rate}=employee
+   const day=today()
+   return {profile:{id:employeeId,name,title,base_salary,pay_type,overtime_rate},history:payroll,day,...await staffMonth(client,employee,day.slice(0,7)+'-01')}
+  }),
   grnProducts:()=>rows('SELECT id,name,size,color FROM products WHERE id>0 ORDER BY name,size,color'),
   getGrns:data=>grnRows(range(data)),
   getGrn:async value=>{

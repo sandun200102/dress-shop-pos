@@ -394,7 +394,7 @@ function App({account,logout,theme,toggleTheme}) {
 
  return <div className={"shell "+(!sideOpen?"sidebar-hidden":"")}>
   <aside>
-   <div className="brand"><b>{settings.receiptLogo?<ShopLogo logo={settings.receiptLogo}/>:<Icon name="shirt" size={22}/>}</b><span>{settings.shop}<small>Retail POS</small></span></div>
+   <div className="brand"><b className={settings.receiptLogo?'has-shop-logo':undefined}>{settings.receiptLogo?<ShopLogo logo={settings.receiptLogo}/>:<Icon name="shirt" size={22}/>}</b><span>{settings.shop}<small>Retail POS</small></span></div>
    <nav>{Object.entries({'Main':['Overview','Checkout','Sales','Returns & Exchanges'],'Stock':['Inventory','GRN','Suppliers','Bad Items'],'Business':['Finance','HRM','Staff Dashboard'],'Administration':['Super Admin','Deleted Bills','Settings','Print Settings']}).map(([group,names])=>{const entries=visibleTabs.filter(([name])=>names.includes(name));return entries.length>0&&<React.Fragment key={group}><small className="nav-group">{group}</small>{entries.map(([name,icon])=><button key={name} aria-current={tab===name?'page':undefined} className={tab===name?'selected':''} onClick={()=>go(name)}><Icon name={icon}/>{name}</button>)}</React.Fragment>})}</nav>
    <div className="side-foot"><div className="register-session"><span>{account.username}</span><button disabled={working} onClick={signOut}>Sign out</button></div><HybridStatus onRefresh={refreshAfterSync}/></div>
   </aside>
@@ -403,7 +403,7 @@ function App({account,logout,theme,toggleTheme}) {
    {message&&<div className={'notice '+(message.error?'error':'')} role="status">{message.text}<button aria-label="Dismiss message" onClick={()=>setMessage(null)}>×</button></div>}
    {tab==='Print Settings'&&<PrintSettings profiles={profiles} onChange={changePrintProfile}/>}
    {['Finance','HRM','GRN','Staff Dashboard'].includes(tab)&&<div className="business-stack">
-    {React.createElement({Finance,HRM,GRN,'Staff Dashboard':StaffDesk}[tab],{rpc,run,working,notify,isAdmin,syncRevision,shop:settings.shop,profile:profiles[tab==='GRN'?'grn':tab==='Finance'?'reports':'salary']})}
+    {React.createElement({Finance,HRM,GRN,'Staff Dashboard':StaffDesk}[tab],{rpc,run,working,notify,isAdmin,message,syncRevision,shop:settings.shop,profile:profiles[tab==='GRN'?'grn':tab==='Finance'?'reports':'salary']})}
    </div>}
    {['Suppliers','Deleted Bills','Returns & Exchanges','Bad Items'].includes(tab)&&<ExtendedDesk key={tab} {...{tab,rpc,run,notify,working,isAdmin,viewReceipt,products,go,syncRevision}} onStockChange={inventory} onLabel={setLabel}/>}
    {tab==='Overview'&&<Overview rows={overview} products={products} threshold={threshold} money={money} onCheckout={can('checkout')?()=>go('Checkout'):undefined} onSales={can('sales')?()=>{setDay(shiftDay(dayKey(),-6));setLastDay(dayKey());go('Sales')}:undefined} onReceipt={viewReceipt} onInventory={can('inventory')?()=>{setStockFilter('Needs restock');go('Inventory')}:undefined}/>}

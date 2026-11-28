@@ -6,10 +6,12 @@ const empty={username:'',password:'',active:true,permissions:[]}
 const dependency={returns:'Requires Checkout & billing',exportSales:'Requires Sales history & graphs'}
 export function Admin({rpc,run,working,notify}) {
  const [users,setUsers]=useState([])
+ const [roles,setRoles]=useState([])
+ const [roleName,setRoleName]=useState('')
  const [selected,setSelected]=useState(null)
  const [form,setForm]=useState(empty)
  const [replacement,setReplacement]=useState('')
- async function reload(){setUsers(await rpc('listUsers'))}
+ async function reload(){const [accounts,jobRoles]=await Promise.all([rpc('listUsers'),rpc('listStaffRoles')]);setUsers(accounts);setRoles(jobRoles)}
  useEffect(()=>{reload().catch(error=>notify(error.message,true))},[])
  function edit(user){
   setSelected(user?.username??null)
@@ -22,8 +24,8 @@ export function Admin({rpc,run,working,notify}) {
  function save(event){
   event.preventDefault()
   run(async()=>{
-   if(selected)await rpc('saveAccess',{username:selected,active:form.active,permissions:form.permissions})
-   else await rpc('addUser',{username:form.username,password:form.password,permissions:form.permissions})
+   if(selected)await rpc('saveAccess',{username:selected,active:form.active,permissions:form.permissions,jobRole:form.jobRole?Number(form.jobRole):null})
+   else await rpc('addUser',{username:form.username,password:form.password,permissions:form.permissions,jobRole:form.jobRole?Number(form.jobRole):null})
    const name=selected||form.username.trim()
    const latest=await rpc('listUsers')
    setUsers(latest)
@@ -43,6 +45,12 @@ export function Admin({rpc,run,working,notify}) {
  return <>
   <div className="overview-band admin-band"><div><h2>Users & permissions</h2><p>{staff.length} staff {staff.length===1?'account':'accounts'} · {staff.filter(user=>user.active).length} active</p></div><button disabled={working} onClick={()=>edit(null)}><Icon name="plus"/> New user</button></div>
   <div className="columns admin-columns">
+   <section className="card"><h2>Job roles</h2>
+    <form className="business-fields" onSubmit={event=>{event.preventDefault();run(async()=>{
+     await rpc('saveStaffRole',{name:roleName});setRoleName('');await reload();notify('Job role created.')
+    })}}><label>Role name<input required maxLength={80} value={roleName} onChange={event=>setRoleName(event.target.value)}/></label><button disabled={working}>Create role</button></form>
+    {roles.map(role=><div className="activity-row" key={role.id}><strong>{role.name}</strong><span>{staff.filter(user=>user.jobRole===role.id).map(user=>user.username).join(', ')||'No staff assigned'}</span></div>)}
+   </section>
    <section className="card">
     <h2>Register accounts</h2>
     {users.map(user=><div className="activity-row" key={user.username}>
@@ -59,6 +67,7 @@ export function Admin({rpc,run,working,notify}) {
       <label>Staff password<input type="password" required minLength={10} maxLength={128} autoComplete="new-password" value={form.password} onChange={event=>setForm({...form,password:event.target.value})}/></label>
      </>}
      {selected&&<label className="permission-check"><input type="checkbox" checked={form.active} onChange={event=>setForm({...form,active:event.target.checked})}/> Account active</label>}
+     <label>Job role<select value={form.jobRole??''} onChange={event=>setForm({...form,jobRole:event.target.value})}><option value="">Select role</option>{roles.map(role=><option key={role.id} value={role.id}>{role.name}</option>)}</select></label>
      <fieldset className="permission-grid"><legend>Permissions</legend>
       {Object.entries(permissionNames).map(([permission,label])=><label className="permission-check" key={permission}>
        <input type="checkbox" checked={form.permissions.includes(permission)} onChange={event=>toggle(permission,event.target.checked)}/>
