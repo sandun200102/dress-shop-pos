@@ -48,6 +48,14 @@ async function createApp(pool,{origin,username,password}={}){
   if(client.issued.size>500)client.issued.delete(client.issued.values().next().value)
   return receipt
  }
+ async function checkoutResponse(data,client,save){
+  const paper=data?.previewPaper;const valid=Object.hasOwn(paperOptions,paper);
+  const settingsTask=valid?settings().catch(()=>null):Promise.resolve(null);
+  const row=issue(await save(),client);
+  if(!valid)return row;
+  try{const config=await settingsTask;if(config)return {...row,previewHtml:formatReceipt(row,config.shop||'Dress Shop',config.receiptLogo,paperOptions[paper])}}catch{}
+  return row
+ }
  function reportRange({from,to}){
   if(typeof from!=='string'||typeof to!=='string'||!Number.isFinite(Date.parse(from))||!Number.isFinite(Date.parse(to))||from>=to)throw Error('Choose a valid date range.')
   return [from,to]
@@ -62,12 +70,12 @@ async function createApp(pool,{origin,username,password}={}){
   ...business(pool,auth), ...extensions(pool,auth,db),
   authStatus:()=>auth.status(),login:auth.login,logout:auth.logout,changePassword:auth.changePassword,
   listUsers:auth.listUsers,addUser:auth.addUser,saveAccess:auth.saveAccess,resetPassword:auth.resetPassword,
-  registerInfo:async()=>{const data=await settings();return {shop:data.shop||'Dress Shop',threshold:data.threshold??2,logoSet:!!data.receiptLogo}},
-  offlineSnapshot:async()=>({products:await db.products(),settings:await settings()}),
+  registerInfo:async()=>{const data=await settings();return {shop:data.shop||'Dress Shop',threshold:data.threshold??2,logoSet:!!data.receiptLogo,receiptLogo:data.receiptLogo||null}},
+  offlineSnapshot:async()=>{const [products,data]=await Promise.all([db.products(),settings()]);return {products,settings:data}},
   offlineCheckout:async(data,client)=>{const t=Date.parse(data.offlineCreated);if(!Number.isFinite(t)||t>Date.now()+300000||t<Date.now()-30*86400000)throw Error('Offline sale timestamp requires administrator review.');return issue(await db.checkout(data,null,[],new Date(t).toISOString()),client)},
   products:db.products,variantOptions:db.variantOptions,addVariantOption:db.addVariantOption,saveProduct:db.saveProduct,
-  scan:db.scan,checkout:async(data,client)=>issue(await db.checkout(data),client),
-  returnSale:async(data,client)=>issue(await db.returnSale(data),client),
+  scan:db.scan,checkout:async(data,client)=>checkoutResponse(data,client,()=>db.checkout(data)),
+  returnSale:async(data,client)=>checkoutResponse(data,client,()=>db.returnSale({...data,returnActor:auth.status().user.username})),
   async receipt(id){
    const row=await db.receipt(id)
    if(row.deleted_at&&!auth.allows('superAdmin'))throw Error('Receipt not found.')
@@ -108,8 +116,7 @@ async function createApp(pool,{origin,username,password}={}){
    const {id,paper}=typeof input==='number'?{id:input,paper:'58 mm'}:input??{}
    if(!Number.isSafeInteger(id)||id<1||!Object.hasOwn(paperOptions,paper))throw Error('Select a valid receipt and paper size.')
    if(!auth.allows('sales')&&!client.issued.has(id))throw Error('You can print receipts completed in this session.')
-   const row=await db.receipt(id);if(row.deleted_at)throw Error('Deleted bills are view only.')
-   const data=await settings()
+   const [row,data]=await Promise.all([db.receipt(id),settings()]);if(row.deleted_at)throw Error('Deleted bills are view only.')
    return {html:formatReceipt(row,data.shop||'Dress Shop',data.receiptLogo,paperOptions[paper])}
   }
  }

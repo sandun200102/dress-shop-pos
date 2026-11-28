@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react'
 import paperOptions from '../print-paper.json'
-import {dayKey} from './workspace.jsx'
+import {dayKey,shiftDay} from './workspace.jsx'
 
 const money=value=>new Intl.NumberFormat('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2}).format(value/100)
 const cents=value=>{
@@ -65,18 +65,20 @@ export function printReport({shop,title,subtitle,columns,records,summary,profile
  ${report||'<p>No records.</p>'}<footer>${summary.map(line=>'<p>'+esc(line)+'</p>').join('')}</footer></main></body></html>`,'Print document',profile)
 }
 
-function useRange(rpc,action){
- const [from,setFrom]=useState(()=>month()+'-01')
- const [to,setTo]=useState(dayKey)
- const [rows,setRows]=useState([])
- const [error,setError]=useState('')
+function useRange(rpc,action,shared){
+ const [localFrom,setLocalFrom]=useState(()=>month()+'-01')
+ const [localTo,setLocalTo]=useState(dayKey)
+ const {from,to,setFrom,setTo}=shared||{from:localFrom,to:localTo,setFrom:setLocalFrom,setTo:setLocalTo}
+ const [result,setResult]=useState(null),[error,setError]=useState('')
+ const seq=useRef(0)
  async function reload(){
-  if(!from||!to||from>to){setRows([]);setError('Choose a valid date range.');return}
-  try{setRows(await rpc(action,{from,to}));setError('')}
-  catch(error){setRows([]);setError(error.message)}
+  const n=++seq.current
+  if(!from||!to||from>to){setResult(null);setError('Choose a valid date range.');return}
+  try{const rows=await rpc(action,{from,to});if(n===seq.current){setResult({key:from+'|'+to,rows});setError('')}}
+  catch(error){if(n===seq.current){setResult(null);setError(error.message)}}
  }
- useEffect(()=>{reload()},[from,to,action])
- return {from,to,setFrom,setTo,rows,error,reload}
+ useEffect(()=>{reload();return()=>{seq.current++}},[from,to,action])
+ return {from,to,setFrom,setTo,rows:result?.key===from+'|'+to?result.rows:[],error,reload}
 }
 
 function Range({report}){
@@ -98,9 +100,24 @@ function saveForm(event,run,save){
  const data=fields(event)
  run(()=>save(data,form))
 }
-export function Finance({rpc,run,working,notify,shop,profile,isAdmin}){
+export function Finance({rpc,run,working,notify,shop,profile,isAdmin,syncRevision}){
  const [section,setSection]=useState('Income'),[categories,setCategories]=useState([]),[category,setCategory]=useState('')
- const report=useRange(rpc,'getFinance'),profit=useRange(rpc,'profit'),[operating,setOperating]=useState(null)
+ const [from,setFrom]=useState(()=>month()+'-01'),[to,setTo]=useState(dayKey)
+ const [period,setPeriod]=useState('monthly'),[today,setToday]=useState(dayKey)
+ const shared={from,to,setFrom:v=>{setPeriod('custom');setFrom(v)},setTo:v=>{setPeriod('custom');setTo(v)}}
+ const report=useRange(rpc,'getFinance',shared),profit=useRange(rpc,'profit',shared),[operating,setOperating]=useState(null)
+ const [summary,setSummary]=useState(null),[summaryError,setSummaryError]=useState(''),[refresh,setRefresh]=useState(0)
+ function selectPeriod(v){setPeriod(v);if(v==='custom')return;const d=dayKey();setTo(d);setFrom(v==='daily'?d:v==='weekly'?shiftDay(d,-6):v==='monthly'?d.slice(0,7)+'-01':'0001-01-01')}
+ useEffect(()=>{const t=setInterval(()=>{setToday(dayKey());setRefresh(v=>v+1)},15000);return()=>clearInterval(t)},[])
+ useEffect(()=>{if(period!=='custom'){setTo(today);setFrom(period==='daily'?today:period==='weekly'?shiftDay(today,-6):period==='monthly'?today.slice(0,7)+'-01':'0001-01-01')}},[today,period])
+ useEffect(()=>{let active=true;const key=from+'|'+to+'|'+today;
+  const totals=async(a,b)=>{const [cash,profits]=await Promise.all([rpc('getFinance',{from:a,to:b}),rpc('profit',{from:a,to:b})]);return {income:cash.filter(r=>r.kind==='Income').reduce((n,r)=>n+Number(r.amount),0),expense:cash.filter(r=>r.kind==='Expense').reduce((n,r)=>n+Number(r.amount),0),profit:profits.reduce((n,r)=>n+Number(r.known_profit),0),unknown:profits.reduce((n,r)=>n+Number(r.unknown_lines),0)}};
+  if(!from||!to||from>to){setSummary(null);return}
+  Promise.all([totals(from,to),totals(today,today)]).then(([total,daily])=>{if(active){setSummary({key,total,daily});setSummaryError('')}}).catch(e=>{if(active){setSummary(null);setSummaryError(e.message)}});return()=>{active=false}
+ },[from,to,today,refresh,syncRevision])
+ useEffect(()=>{if(refresh||syncRevision){report.reload();profit.reload()}},[refresh,syncRevision])
+ const visibleSummary=summary?.key===from+'|'+to+'|'+today?summary:null
+
  useEffect(()=>{let active=true;setOperating(null);rpc('operatingCosts',{from:profit.from,to:profit.to}).then(r=>{if(active)setOperating(r[0])}).catch(()=>{});return()=>{active=false}},[profit.from,profit.to,profit.rows])
  const load=()=>rpc('categories').then(setCategories)
  useEffect(()=>{load().catch(e=>notify(e.message,true))},[])
@@ -111,8 +128,8 @@ export function Finance({rpc,run,working,notify,shop,profile,isAdmin}){
  const pcols=['Supplier','Net sales','Known cost','Known gross profit','Unknown cost lines']
  const cols=['Date','Category','Reference','Amount']
  const sum=report.rows.filter(r=>r.kind===section&&(!category||r.category===category)).reduce((a,r)=>a+r.amount,0)
- return <><section className="card"><div className="business-toolbar">{['Income','Expenses','Profit'].map((n,i)=><button key={n} className={section===['Income','Expense','Profit'][i]?'':'secondary'} onClick={()=>{setSection(['Income','Expense','Profit'][i]);setCategory('')}}>{n}</button>)}</div></section>
- {section==='Profit'?<section className="card"><ReportHeader title="Supplier gross profit" report={profit} print={()=>printReport({shop,title:'Supplier gross profit',subtitle:profit.from+' to '+profit.to,columns:pcols,records:profitRows,summary:['FIFO for post-upgrade sales; unknown historical costs excluded.',...(operating?['Provisional operating result: '+format(profit.rows.reduce((a,r)=>a+r.known_profit,0)+operating.other_net-operating.payroll_cost),'Excludes unknown costs and damaged-stock losses; payroll for selected months.']:[])],profile})}/><p className="muted">FIFO allocations for post-upgrade sales. Existing stock and manual items may have unknown costs. Offline sales allocate on cloud acceptance, not original checkout time.</p><Table columns={pcols} rows={profitRows}/><strong>Known gross profit {format(profit.rows.reduce((a,r)=>a+r.known_profit,0))}</strong>{operating&&<p>Operating result (provisional): {format(profit.rows.reduce((a,r)=>a+r.known_profit,0)+operating.other_net-operating.payroll_cost)}. Includes manual income / expenses and payroll for selected months; excludes GRN payments, unknown costs and damaged-stock losses ({operating.damaged_records} records).</p>}</section>:<><section className="card"><h2>Record {section.toLowerCase()}</h2><form className="business-fields" onSubmit={e=>saveForm(e,run,async(d,f)=>{await rpc('addCashEntry',{...d,kind:section,amount:cents(d.amount)});f.reset();await report.reload();notify('Entry saved.')})}><label>Date<input name="day" type="date" defaultValue={dayKey()} required/></label><label>Category<select name="category" required><option value="">Select category</option>{options.map(c=><option key={c.name}>{c.name}</option>)}</select></label><label>Amount (Rs.)<input name="amount" required inputMode="decimal"/></label><label>Note<input name="note" maxLength={180}/></label><button disabled={working}>Save</button></form>
+ return <><section className="card finance-summary"><div className="finance-heading"><h2>Finance summary</h2><label>Period<select value={period} onChange={e=>selectPeriod(e.target.value)}>{[['daily','Daily'],['weekly','Weekly (last 7 days)'],['monthly','Monthly (month to date)'],['all','All time'],['custom','Custom range']].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label></div><Range report={report}/><div className="finance-metrics">{[['Total income','income','total'],['Total expenses','expense','total'],['Total gross profit*','profit','total'],["Today's income",'income','daily'],["Today's expenses",'expense','daily'],["Today's gross profit*",'profit','daily']].map(([label,k,scope])=><div className={'finance-metric '+k} key={label}><span>{label}</span><strong>{visibleSummary?format(visibleSummary[scope][k]):'—'}</strong><small>{scope==='daily'?today:'Selected period'}</small></div>)}</div><p className="muted">Income and expenses are cash movements (including GRN payments). *Profit is known FIFO gross profit, not cash balance or final net profit. Unknown costs are excluded{visibleSummary?' ('+visibleSummary.total.unknown+' selected-period unknown cost lines)':''}. Offline figures may be cached.</p>{summaryError&&<p className="bad">Summary unavailable: {summaryError}</p>}</section><section className="card"><div className="business-toolbar">{['Income','Expenses','Profit'].map((n,i)=><button key={n} className={section===['Income','Expense','Profit'][i]?'':'secondary'} onClick={()=>{setSection(['Income','Expense','Profit'][i]);setCategory('')}}>{n}</button>)}</div></section>
+ {section==='Profit'?<section className="card"><ReportHeader title="Supplier gross profit" report={profit} print={()=>printReport({shop,title:'Supplier gross profit',subtitle:profit.from+' to '+profit.to,columns:pcols,records:profitRows,summary:['FIFO for post-upgrade sales; unknown historical costs excluded.',...(operating?['Provisional operating result: '+format(profit.rows.reduce((a,r)=>a+r.known_profit,0)+operating.other_net-operating.payroll_cost),'Excludes unknown costs and damaged-stock losses; payroll for selected months.']:[])],profile})}/><p className="muted">FIFO allocations for post-upgrade sales. Existing stock and manual items may have unknown costs. Offline sales allocate on cloud acceptance, not original checkout time.</p><Table columns={pcols} rows={profitRows}/><strong>Known gross profit {format(profit.rows.reduce((a,r)=>a+r.known_profit,0))}</strong>{operating&&<p>Operating result (provisional): {format(profit.rows.reduce((a,r)=>a+r.known_profit,0)+operating.other_net-operating.payroll_cost)}. Includes manual income / expenses and payroll for selected months; excludes GRN payments, unknown costs and damaged-stock losses ({operating.damaged_records} records).</p>}</section>:<><section className="card"><h2>Record {section.toLowerCase()}</h2><form className="business-fields" onSubmit={e=>saveForm(e,run,async(d,f)=>{await rpc('addCashEntry',{...d,kind:section,amount:cents(d.amount)});f.reset();await report.reload();setRefresh(v=>v+1);notify('Entry saved.')})}><label>Date<input name="day" type="date" defaultValue={dayKey()} required/></label><label>Category<select name="category" required><option value="">Select category</option>{options.map(c=><option key={c.name}>{c.name}</option>)}</select></label><label>Amount (Rs.)<input name="amount" required inputMode="decimal"/></label><label>Note<input name="note" maxLength={180}/></label><button disabled={working}>Save</button></form>
  {isAdmin&&<><h3>Manage categories</h3><form className="business-fields" onSubmit={e=>saveForm(e,run,async(d,f)=>{await rpc('saveCategory',{kind:section,name:d.name});f.reset();await load()})}><label>New category<input name="name" required maxLength={60}/></label><button>Add category</button></form>{options.map(c=><div className="activity-row" key={c.name}><span>{c.name}</span><button className="secondary" onClick={()=>run(async()=>{if(confirm('Archive category?')){await rpc('deleteCategory',c);await load()}})}>Delete</button></div>)}</>}</section>
  <section className="card"><ReportHeader title={section+' report'} report={report} print={()=>printReport({shop,title:section+' report',subtitle:report.from+' to '+report.to,columns:cols,records,summary:['Total '+format(sum)],profile})}/><label>Filter category<select value={category} onChange={e=>setCategory(e.target.value)}><option value="">All categories</option>{[...new Set(report.rows.filter(r=>r.kind===section).map(r=>r.category))].map(c=><option key={c}>{c}</option>)}</select></label><div className="business-totals"><strong>Total {format(sum)}</strong><strong>Cash movement balance {format(income-expense)}</strong></div><Table columns={cols} rows={records}/></section></> }</>
 }

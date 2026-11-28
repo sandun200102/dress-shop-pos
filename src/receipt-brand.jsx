@@ -31,6 +31,12 @@ async function prepareLogo(file){
  return {width:canvas.width,height,data:btoa(String.fromCharCode(...bytes))}
 }
 
+export function ShopLogo({logo}){
+ const ref=React.useRef(null)
+ React.useEffect(()=>{if(!logo||!ref.current)return;try{const {width,height,data}=logo;const bytes=atob(data);const ctx=ref.current.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,width,height);ctx.fillStyle='black';for(let i=0;i<width*height;i++)if(bytes.charCodeAt(i>>3)&(128>>(i%8)))ctx.fillRect(i%width,Math.floor(i/width),1,1)}catch{}},[logo])
+ if(!logo)return null
+ return <canvas className="shop-logo" ref={ref} width={logo.width} height={logo.height} role="img" aria-label="Shop logo"/>
+}
 export function ReceiptBrand({settings,rpc,run,working,notify,setSettings}){
  return <section className="card" style={{marginBottom:16}}>
   <h2>Receipt branding</h2>
@@ -39,11 +45,11 @@ export function ReceiptBrand({settings,rpc,run,working,notify,setSettings}){
    const file=event.target.files[0]
    event.target.value=''
    if(file)run(async()=>{
-    await rpc('saveReceiptLogo',await prepareLogo(file))
-    setSettings(current=>({...current,logoSet:true}))
+    const logo=await prepareLogo(file);await rpc('saveReceiptLogo',logo)
+    setSettings(current=>({...current,logoSet:true,receiptLogo:logo}))
     notify('Receipt logo saved.')
    })
   }}/></label>
-  {settings.logoSet&&<button type="button" className="secondary" disabled={working} onClick={()=>run(async()=>{await rpc('saveReceiptLogo',null);setSettings(current=>({...current,logoSet:false}));notify('Receipt logo removed.')})}>Remove logo</button>}
+  {settings.logoSet&&<button type="button" className="secondary" disabled={working} onClick={()=>run(async()=>{await rpc('saveReceiptLogo',null);setSettings(current=>({...current,logoSet:false,receiptLogo:null}));notify('Receipt logo removed.')})}>Remove logo</button>}
  </section>
 }

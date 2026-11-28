@@ -1,3 +1,4 @@
+const {statusOf,saveDisposition}=require('./return-v8.cjs');
 function amount(value, min = 0, max = 100000000) {
  if (!Number.isSafeInteger(value) || value < min || value > max) throw Error('Enter a valid quantity or amount.')
  return value
@@ -21,10 +22,11 @@ function open(pool) {
  const receipt=async id=>{
   const row=await one('SELECT *, '+cardExpression+' AS card_total FROM sales WHERE id=?',id)
   if(!row)throw Error('Receipt not found.')
-  const items=await all('SELECT * FROM lines WHERE sale=? ORDER BY product',id)
+  const items=row.original?await all(`SELECT l.*,rd.status AS return_status,COALESCE(t.barcode,CASE WHEN l.product>0 THEN p.barcode END) AS stock_barcode,COALESCE(t.name,p.name) AS stock_name,COALESCE(t.size,p.size) AS stock_size,COALESCE(t.color,p.color) AS stock_color FROM lines l JOIN products p ON p.id=l.product LEFT JOIN return_dispositions rd ON rd.sale=l.sale AND rd.product=l.product LEFT JOIN products t ON t.id=rd.target WHERE l.sale=? ORDER BY l.product`,id):await all('SELECT * FROM lines WHERE sale=? ORDER BY product',id)
   const returned=await all('SELECT product, SUM(-qty)::bigint AS qty FROM lines JOIN sales ON sales.id=lines.sale WHERE original=? GROUP BY product',id)
   return {...row,cash_received:row.paid-row.card_total,cash_total:row.total-row.card_total,change:row.paid-row.total,items:items.map(item=>({...item,available:item.qty-(returned.find(r=>r.product===item.product)?.qty||0)}))}
  }
+ async function checkoutReceipt(id){const r=await receipt(id);if(r.original)return r;const ids=r.items.filter(i=>i.product>0).map(i=>i.product);return {...r,stockLevels:ids.length?await all('SELECT id,stock FROM products WHERE id=ANY(?::bigint[])',ids):[]}}
  async function transaction(fn){
   if(tx.getStore())return fn()
   const client=await pool.connect()
@@ -41,14 +43,15 @@ function open(pool) {
   return transaction(async () => {
    if (!/^[a-f0-9-]{36}$/i.test(data.token)) throw Error('Invalid checkout reference.')
    const existing = await one('SELECT id FROM sales WHERE token=?',data.token)
-   if (existing) return receipt(existing.id)
+   if (existing) return checkoutReceipt(existing.id)
    if (!['Cash','Card','Split'].includes(data.method)) throw Error('Select a payment method.')
    const entries = new Map()
+   const stockLevels=[]
    const change = async (id, qty) => {
-    if (!(await query('UPDATE products SET stock=stock+? WHERE id=? AND stock+? >= 0',qty,id,qty)).rowCount) throw Error('Insufficient stock for one or more items.')
+    const changed=await one('UPDATE products SET stock=stock+? WHERE id=? AND stock+? >= 0 RETURNING id,stock',qty,id,qty);if(!changed)throw Error('Insufficient stock for one or more items.');stockLevels.push(changed)
    }
    for (const item of returnedItems) {
-    if(item.product>0)await change(item.product,-item.qty)
+    if(item.product>0&&item.status==='stock')await change(item.product,-item.qty)
     entries.set(item.product,item)
    }
    for (const {id, qty, expectedPrice} of data.items) {
@@ -99,12 +102,14 @@ function open(pool) {
     }else{
      let remaining=-item.qty
      const allocations=await all(`SELECT a.batch,a.qty+COALESCE((SELECT SUM(r.qty) FROM sale_batch_allocations r JOIN sales rs ON rs.id=r.sale WHERE rs.original=? AND r.product=a.product AND r.batch=a.batch),0)::bigint AS available FROM sale_batch_allocations a WHERE a.sale=? AND a.product=? ORDER BY a.id DESC`,original,original,item.product)
-     for(const a of allocations){const n=Math.min(remaining,a.available);if(n<=0)continue;if(!item.damaged)await query('UPDATE stock_batches SET remaining=remaining+? WHERE id=?',n,a.batch);await query('INSERT INTO sale_batch_allocations(sale,product,batch,qty) VALUES(?,?,?,?)',id,item.product,a.batch,-n);remaining-=n;if(!remaining)break}
-     if(remaining){const b=await one('INSERT INTO stock_batches(product,remaining) VALUES(?,?) RETURNING id',item.product,item.damaged?0:remaining);await query('INSERT INTO sale_batch_allocations(sale,product,batch,qty) VALUES(?,?,?,?)',id,item.product,b.id,-remaining)}
-     if(item.damaged){await query('UPDATE products SET stock=stock-? WHERE id=?',-item.qty,item.product);await query('INSERT INTO bad_items(product,qty,reason,actor,return_sale) VALUES(?,?,?,?,?)',item.product,-item.qty,'Damaged return','return checkout',id);}
+     for(const a of allocations){const n=Math.min(remaining,a.available);if(n<=0)continue;if(item.status==='stock')await query('UPDATE stock_batches SET remaining=remaining+? WHERE id=?',n,a.batch);await query('INSERT INTO sale_batch_allocations(sale,product,batch,qty) VALUES(?,?,?,?)',id,item.product,a.batch,-n);remaining-=n;if(!remaining)break}
+     if(remaining){const b=await one('INSERT INTO stock_batches(product,remaining) VALUES(?,?) RETURNING id',item.product,item.status==='stock'?remaining:0);await query('INSERT INTO sale_batch_allocations(sale,product,batch,qty) VALUES(?,?,?,?)',id,item.product,b.id,-remaining)}
+
     }
    }
-   return receipt(id)
+   for(const item of returnedItems)await saveDisposition(tx.getStore(),{sale:id,product:item.product,status:item.status,target:item.target,newProduct:item.newProduct,actor:data.returnActor||'return checkout',initial:true});
+   const result=await receipt(id)
+   return original?result:{...result,stockLevels}
   })
  }
  return {
@@ -139,7 +144,7 @@ function open(pool) {
   returnSale(data) {
    return transaction(async ()=>{
    const existing = await one('SELECT id FROM sales WHERE token=?',data.token)
-   if (existing) return receipt(existing.id)
+   if (existing) return checkoutReceipt(existing.id)
    const original = await receipt(data.original)
    if(original.deleted_at||original.original)throw Error('Select an active original sale.')
    if (!data.returns.length) throw Error('Select at least one item to return.')
@@ -156,7 +161,8 @@ function open(pool) {
     allocations.set(item.product,next-allocated)
     allocated = next
    }
-   const returned = data.returns.map(({id,qty,damaged})=>{
+   const returned = data.returns.map((selection)=>{
+    const {id,qty,target,newProduct}=selection;
     if (seen.has(id)) throw Error('Duplicate return line.')
     seen.add(id)
     const item = eligible.find(item=>item.product===id)
@@ -166,7 +172,7 @@ function open(pool) {
     const allocation = allocations.get(id)
     const share = count => count * allocation / BigInt(item.qty)
     const refund = share(already+BigInt(qty))-share(already)
-    return {...item,qty:-qty,line_total:-Number(refund),damaged:damaged===true}
+    return {...item,qty:-qty,line_total:-Number(refund),status:statusOf(selection,id),target,newProduct}
    })
    return addSale({...data,discount:0}, original.id,returned)
    })

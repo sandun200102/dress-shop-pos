@@ -29,8 +29,10 @@ export function TouchKeyboard({catalogRef,onAddCash,cashEnabled,preferences}={})
   }
   function close(event){if(event.key==='Escape'){setField(null);setDockOpen(false)}}
   document.addEventListener('click',pick)
+  function pickReceipt(event){if(event.target.id==='original-receipt-number')pick(event)}
+  document.addEventListener('focusin',pickReceipt)
   document.addEventListener('keydown',close)
-  return ()=>{document.removeEventListener('click',pick);document.removeEventListener('keydown',close)}
+  return ()=>{document.removeEventListener('click',pick);document.removeEventListener('focusin',pickReceipt);document.removeEventListener('keydown',close)}
  },[checkout])
  useLayoutEffect(()=>{
   if(!catalogRef?.current)return

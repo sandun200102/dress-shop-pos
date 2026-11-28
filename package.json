@@ -12,7 +12,8 @@
     "import:sqlite": "node --env-file-if-exists=.env import-sqlite.cjs",
     "desktop": "npm run build && electron .",
     "desktop:win": "npm run build && electron-builder --win nsis --x64",
-    "test:offline": "node --test offline.test.cjs reconnect.test.cjs cloud-pull.test.cjs"
+    "test:offline": "node --test offline.test.cjs reconnect.test.cjs cloud-pull.test.cjs",
+    "test:returns": "node --test return-disposition.test.cjs"
   },
   "dependencies": {
     "express": "^5.1.0",

@@ -1,3 +1,4 @@
+import {ReturnOptions} from './return-options.jsx'
 import React, {useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import JsBarcode from 'jsbarcode'
@@ -8,7 +9,7 @@ import {ExtendedDesk} from './extensions.jsx'
 import {Admin} from './admin.jsx'
 import {Finance,HRM,GRN,StaffDesk,previewHtml,printReport} from './business.jsx'
 import {PrintSettings,readPrintSettings,savePrintSettings} from './print-settings.jsx'
-import {ReceiptBrand} from './receipt-brand.jsx'
+import {ReceiptBrand,ShopLogo} from './receipt-brand.jsx'
 import {ThemeButton,TouchKeyboard} from './touch.jsx'
 import {Icon,Overview,Stock,Summary,Swatch,dateBounds,dayKey,shiftDay} from './workspace.jsx'
 
@@ -140,7 +141,8 @@ function App({account,logout,theme,toggleTheme}) {
  const salesKey=day+'|'+lastDay
  const sales=salesResult?.key===salesKey?salesResult.rows:[]
  const salesLoading=validRange(day,lastDay)&&salesResult?.key!==salesKey
- const inventory=async()=>setProducts(await rpc('products'))
+ const inventoryRequest=useRef(0)
+ const inventory=async()=>{const request=++inventoryRequest.current;const rows=await rpc('products');if(request===inventoryRequest.current)setProducts(rows)}
  const [syncRevision,setSyncRevision]=useState(0)
  function refreshAfterSync(status){
   if(status.online&&status.pending===0){setSyncRevision(status.revision+1);if(can('checkout')||can('inventory')||can('overview'))inventory().catch(()=>{})}
@@ -344,28 +346,42 @@ function App({account,logout,theme,toggleTheme}) {
   setShowManual(false);setManual({name:'',price:''});setCart([]);setDiscount('');setPaid('');setCard('');setOriginal(null);setOriginalId('');setReturns({});setDamaged({});setMethod('Cash')
  }
  function finish(print){
+  if(original&&!pickedReturns){notify("Select a return quantity first.",true);return}
   if(pendingScans.current){notify('Wait for the last barcode to appear in the cart.',true);return}
   run(async()=>{
    const items=cart.filter(row=>!row.manual).map(({id,qty,price})=>({id,qty,expectedPrice:price}))
    const manualItems=cart.filter(row=>row.manual).map(({name,qty,price})=>({name,qty,price}))
-   const returned=Object.entries(returns).filter(([,qty])=>qty>0).map(([id,qty])=>({id:Number(id),qty,damaged:!!damaged[id]}))
-   const payload={items,manualItems,discount:original?0:cents(discount),paid:effectiveMethod!=='Card'&&total>=0?cents(paid):0,card:effectiveMethod==='Split'&&card.trim()?cents(card):undefined,method:effectiveMethod,token:token.current??=saleUUID()}
+   const returned=Object.entries(returns).filter(([,qty])=>qty>0).map(([id,qty])=>({id:Number(id),qty,...(damaged[id]||{status:Number(id)>0?'stock':'pending'})}))
+   const payload={items,manualItems,...(print?{previewPaper:readPrintSettings().checkout.paper}:{}),discount:original?0:cents(discount),paid:effectiveMethod!=='Card'&&total>=0?cents(paid):0,card:effectiveMethod==='Split'&&card.trim()?cents(card):undefined,method:effectiveMethod,token:token.current??=saleUUID()}
    const next=original?await rpc('returnSale',{...payload,original:original.id,returns:returned}):await rpc('checkout',payload)
-   setReceipt(next);reset()
+   const {previewHtml:readyPreview,...saved}=next
+   setReceipt(saved);reset()
+   if(Array.isArray(saved.stockLevels)){inventoryRequest.current++;const levels=new Map(saved.stockLevels.map(p=>[p.id,p.stock]));setProducts(rows=>rows.map(p=>levels.has(p.id)?{...p,stock:levels.get(p.id)}:p))}
    if(loadedHold){
     try{persistHeld(held.filter(entry=>entry.id!==loadedHold))}catch{notify('Receipt #'+next.id+' saved. The held sale could not be cleared.',true);return}
    }
-   const warnings=[]
-   if(print)try{await rpc('print',next.id)}catch(error){warnings.push('Could not open print preview: '+error.message)}
-   try{await inventory()}catch{warnings.push('Could not refresh inventory.')}
-   notify(['Receipt #'+next.id+' saved.',...warnings].join(' '),warnings.length>0)
+   notify('Receipt #'+next.id+' saved.')
+   if(print)try{if(readyPreview)previewHtml(readyPreview,'Print receipt',readPrintSettings().checkout);else await rpc('print',next.id)}catch(error){notify('Receipt #'+next.id+' saved. Could not open print preview: '+error.message,true)}
+   inventory().catch(()=>{})
    scanRef.current?.focus()
   })
  }
+ function closeReturn(){
+  if(working||lock.current)return
+  if(pendingScans.current){notify('Wait for the barcode scan to finish.',true);return}
+  if((pickedReturns||cart.length)&&!window.confirm('Close this return? Unsaved return quantities, replacement items and payment details will be cleared.'))return
+  reset()
+  setMessage(null)
+  requestAnimationFrame(()=>document.getElementById('original-receipt-number')?.focus())
+ }
  function loadOriginal(e){
   e.preventDefault()
+  const id=Number(originalId)
+  if(!/^\d+$/.test(originalId)||!Number.isSafeInteger(id)||id<1){notify('Enter a valid original receipt number.',true);return}
+  if(pendingScans.current){notify('Wait for the barcode scan to finish.',true);return}
+  if((cart.length||original)&&!window.confirm('Open another receipt? Unsaved checkout items and return details will be cleared.'))return
   run(async()=>{
-   const source=await rpc('receipt',Number(originalId))
+   const source=await rpc('receipt',id)
    if(source.deleted_at||source.original)throw Error('Select an active original bill.')
    if(!source.items.some(item=>item.available>0))throw Error('All items on that receipt have been returned.')
    token.current=null
@@ -377,18 +393,18 @@ function App({account,logout,theme,toggleTheme}) {
 
  return <div className={"shell "+(!sideOpen?"sidebar-hidden":"")}>
   <aside>
-   <div className="brand"><b><Icon name="shirt" size={22}/></b><span>{settings.shop}<small>Retail POS</small></span></div>
+   <div className="brand"><b>{settings.receiptLogo?<ShopLogo logo={settings.receiptLogo}/>:<Icon name="shirt" size={22}/>}</b><span>{settings.shop}<small>Retail POS</small></span></div>
    <nav>{Object.entries({'Main':['Overview','Checkout','Sales','Returns & Exchanges'],'Stock':['Inventory','GRN','Suppliers','Bad Items'],'Business':['Finance','HRM','Staff Dashboard'],'Administration':['Super Admin','Deleted Bills','Settings','Print Settings']}).map(([group,names])=>{const entries=visibleTabs.filter(([name])=>names.includes(name));return entries.length>0&&<React.Fragment key={group}><small className="nav-group">{group}</small>{entries.map(([name,icon])=><button key={name} aria-current={tab===name?'page':undefined} className={tab===name?'selected':''} onClick={()=>go(name)}><Icon name={icon}/>{name}</button>)}</React.Fragment>})}</nav>
    <div className="side-foot"><div className="register-session"><span>{account.username}</span><button disabled={working} onClick={signOut}>Sign out</button></div><HybridStatus onRefresh={refreshAfterSync}/></div>
   </aside>
   <main>
-   <header><div><div className="business-toolbar"><button className="secondary" onClick={()=>setSideOpen(v=>!v)}>{sideOpen?"Hide menu":"Show menu"}</button><button className="secondary" disabled={!history.length} onClick={()=>{setTab(history.at(-1));setHistory(h=>h.slice(0,-1))}}>← Back</button></div><p className="welcome">Welcome, <strong>{account.username}</strong></p><h1>{tab==='Sales'?'Sales history':tab}</h1></div><div className="header-tools"><RegisterClock/><ThemeButton theme={theme} toggleTheme={toggleTheme}/></div></header>
+   <header className="pos-topbar"><div><div className="business-toolbar"><button className="top-menu" onClick={()=>setSideOpen(v=>!v)}>{sideOpen?"Hide menu":"Show menu"}</button><button className="top-back" disabled={!history.length} onClick={()=>{setTab(history.at(-1));setHistory(h=>h.slice(0,-1))}}>← Back</button></div><p className="welcome">Welcome, <strong>{account.username}</strong></p><h1>{tab==='Sales'?'Sales history':tab}</h1></div><div className="header-tools"><ShopLogo logo={settings.receiptLogo}/><RegisterClock/><ThemeButton theme={theme} toggleTheme={toggleTheme}/></div></header>
    {message&&<div className={'notice '+(message.error?'error':'')} role="status">{message.text}<button aria-label="Dismiss message" onClick={()=>setMessage(null)}>×</button></div>}
    {tab==='Print Settings'&&<PrintSettings profiles={profiles} onChange={changePrintProfile}/>}
    {['Finance','HRM','GRN','Staff Dashboard'].includes(tab)&&<div className="business-stack">
-    {React.createElement({Finance,HRM,GRN,'Staff Dashboard':StaffDesk}[tab],{rpc,run,working,notify,isAdmin,shop:settings.shop,profile:profiles[tab==='GRN'?'grn':tab==='Finance'?'reports':'salary']})}
+    {React.createElement({Finance,HRM,GRN,'Staff Dashboard':StaffDesk}[tab],{rpc,run,working,notify,isAdmin,syncRevision,shop:settings.shop,profile:profiles[tab==='GRN'?'grn':tab==='Finance'?'reports':'salary']})}
    </div>}
-   {['Suppliers','Deleted Bills','Returns & Exchanges','Bad Items'].includes(tab)&&<ExtendedDesk key={tab} {...{tab,rpc,run,notify,working,isAdmin,viewReceipt,products,go}} onLabel={setLabel}/>}
+   {['Suppliers','Deleted Bills','Returns & Exchanges','Bad Items'].includes(tab)&&<ExtendedDesk key={tab} {...{tab,rpc,run,notify,working,isAdmin,viewReceipt,products,go,syncRevision}} onStockChange={inventory} onLabel={setLabel}/>}
    {tab==='Overview'&&<Overview rows={overview} products={products} threshold={threshold} money={money} onCheckout={can('checkout')?()=>go('Checkout'):undefined} onSales={can('sales')?()=>{setDay(shiftDay(dayKey(),-6));setLastDay(dayKey());go('Sales')}:undefined} onReceipt={viewReceipt} onInventory={can('inventory')?()=>{setStockFilter('Needs restock');go('Inventory')}:undefined}/>}
    {tab==='Checkout'&&<div className="columns checkout-columns">
     <section className="card catalog" ref={catalogRef}>
@@ -403,8 +419,8 @@ function App({account,logout,theme,toggleTheme}) {
      <label className="lookup"><span>Find a variant</span><span className="input-icon"><Icon name="search"/><input ref={searchRef} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search name, size, color or barcode"/></span></label>
      <div className="product-grid">{matches.map(row=><button className="product-tile" key={row.id} disabled={working||!row.stock} onClick={()=>{setMessage(null);add(row);scanRef.current?.focus()}}><Swatch color={row.color}/><span className="tile-name">{row.name}</span><small>{row.size} / {row.color}</small><strong>Rs. {money(row.price)}</strong><Stock row={row} threshold={threshold}/></button>)}</div>
      {!matches.length&&<div className="empty">{search.trim()?'No variants match your search.':<>Your catalog is empty. {can('inventory')&&<button className="link" onClick={()=>{setStockFilter('All stock');go('Inventory')}}>Add a variant</button>}</>}</div>}
-     {can('returns')&&<form className="inline returnform" onSubmit={loadOriginal}><label>Return or exchange<input type="number" min="1" required value={originalId} onChange={e=>setOriginalId(e.target.value)} placeholder="Original receipt #"/></label><button className="secondary" disabled={working}>Open receipt</button></form>}
-     {original&&<div className="returns"><h3>Return from receipt #{original.id}</h3>{original.items.filter(item=>item.qty>0).map(item=><label className="returnrow" key={item.product}><span>{item.name} · {item.product<0?'Manual item':item.size+' / '+item.color}<small>{item.available} returnable</small></span><input aria-label={'Return quantity '+item.name+' '+(item.manual?'manual item':item.size+' '+item.color)} type="number" min="0" max={item.available} disabled={working||!item.available} value={returns[item.product]||''} onChange={e=>setReturns({...returns,[item.product]:Math.min(item.available,Math.max(0,Math.trunc(Number(e.target.value))))})}/>{item.product>0&&<span><input type="checkbox" checked={!!damaged[item.product]} onChange={e=>setDamaged({...damaged,[item.product]:e.target.checked})}/> Damaged (do not restock)</span>}</label>)}<p>Scan replacement items to exchange.</p></div>}
+     {can('returns')&&<form className="inline returnform" onSubmit={loadOriginal}><label>Return or exchange<input id="original-receipt-number" type="text" inputMode="numeric" pattern="[0-9]+" maxLength={16} autoComplete="off" required disabled={working} value={originalId} onChange={e=>setOriginalId(e.target.value.replace(/[^0-9]/g,''))} placeholder="Original receipt #" aria-label="Original receipt number"/></label><button className="secondary" disabled={working}>Open receipt</button></form>}
+     {original&&<div className="returns"><div className="return-panel-heading"><h3>Return from receipt #{original.id}</h3><button type="button" className="return-close" disabled={working} onClick={closeReturn} aria-label="Close return or exchange">× Close</button></div>{original.items.filter(item=>item.qty>0).map(item=><div className="returnrow return-choice-row" key={item.product}><label><span>{item.name} · {item.product<0?'Manual item':item.size+' / '+item.color}<small>{item.available} returnable</small></span><input aria-label={'Return quantity '+item.name} type="number" min="0" max={item.available} disabled={working||!item.available} value={returns[item.product]||''} onChange={e=>setReturns({...returns,[item.product]:Math.min(item.available,Math.max(0,Math.trunc(Number(e.target.value))))})}/></label><ReturnOptions item={item} choice={damaged[item.product]||{status:item.product>0?'stock':'pending'}} onChange={choice=>setDamaged(v=>({...v,[item.product]:choice}))} products={products} disabled={working||!item.available} onLabel={setLabel}/></div>)}<p>Scan replacement items to exchange. Confirm the refund or payment before saving.</p><div className="actions"><button type="button" className="return-save" disabled={working||!pickedReturns} onClick={()=>{if(window.confirm('Save this return or exchange? Confirm the selected items and refund/payment.'))finish(false)}}>Save return / exchange</button></div></div>}
     </section>
     <section className="card order">
      <div className="split order-head"><span className="metric-icon tone-lilac"><Icon name="cart"/></span><div><h2>{original?"Return / exchange":"Current sale"}</h2><small>{lineCount} {lineCount===1?"item":"items"}</small></div><button className="link" disabled={working||!cart.length||!!original} onClick={holdSale}>Hold</button><button className="link" disabled={working} onClick={reset}>Clear</button></div>
@@ -425,7 +441,7 @@ function App({account,logout,theme,toggleTheme}) {
       {effectiveMethod==='Split'&&<p className="muted">Charge Rs. {money(cardCharge)} on the card terminal.</p>}
      </div>}
      <div className="actions"><button className="secondary" disabled={working||!canFinish} onClick={()=>finish(false)}>Save only</button><button disabled={working||!canFinish} onClick={()=>finish(true)}><Icon name="print" size={17}/> Save & print</button></div>
-     {receipt&&<div className="last">Receipt #{receipt.id} · Rs. {money(receipt.total)} <button className="link" disabled={working} onClick={printReceipt}>Print receipt</button></div>}
+     {receipt&&<div className="last">Receipt #{receipt.id} · Rs. {money(receipt.total)} <button className="link" disabled={working} onClick={printReceipt}>Print receipt</button>{receipt.original&&receipt.items.filter(i=>i.qty<0&&i.stock_barcode).map(i=><button key={i.product} className="link" onClick={()=>setLabel({name:i.stock_name,barcode:i.stock_barcode,size:i.stock_size,color:i.stock_color})}>Print barcode: {i.name}</button>)}</div>}
     </section>
    </div>}
    {tab==='Inventory'&&<><div className="columns inventory-columns">
@@ -442,7 +458,7 @@ function App({account,logout,theme,toggleTheme}) {
      <div className="actions"><button type="button" className="secondary" onClick={()=>setProduct(empty)}>New variant</button><button disabled={working}>Save variant</button></div>
     </form><button type="button" className="link manage-options" onClick={()=>optionsRef.current?.focus()}>Manage sizes & colors</button></section>
     <section className="card"><div className="inventory-toolbar"><label>Search inventory<input value={filter} onChange={e=>setFilter(e.target.value)} placeholder="Name, barcode, size or color"/></label><label>Stock status<select value={stockFilter} onChange={e=>setStockFilter(e.target.value)}>{["All stock","Needs restock","Sold out"].map(value=><option key={value}>{value}</option>)}</select></label></div>
-    <table><thead><tr><th>Variant</th><th>Stock</th><th className="right">Price</th><th/></tr></thead><tbody>{visible.map(row=><tr key={row.id}><td>{row.name}<small>{row.size} / {row.color} · {row.barcode}</small></td><td><Stock row={row} threshold={threshold}/></td><td className="right">{money(row.price)}</td><td className="rowbuttons"><button className="link" onClick={()=>setProduct({...row,price:(row.price/100).toFixed(2)})}>Edit</button><button className="link" onClick={()=>setLabel(row)}>Label</button></td></tr>)}</tbody></table>{!visible.length&&<p className="empty">No variants found.</p>}</section>
+    <div className="business-table"><table><thead><tr><th>Variant</th><th>Stock</th><th className="right">Price</th><th/></tr></thead><tbody>{visible.map(row=><tr key={row.id}><td>{row.name}<small>{row.size} / {row.color} · {row.barcode}</small></td><td><Stock row={row} threshold={threshold}/></td><td className="right">{money(row.price)}</td><td className="rowbuttons"><button className="link" onClick={()=>setProduct({...row,price:(row.price/100).toFixed(2)})}>Edit</button><button className="link" onClick={()=>setLabel(row)}>Label</button></td></tr>)}</tbody></table></div>{!visible.length&&<p className="empty">No variants found.</p>}</section>
    </div>
    <section className="card variant-options">
     <h2 ref={optionsRef} tabIndex={-1}>Sizes & colors</h2>
@@ -473,9 +489,9 @@ function App({account,logout,theme,toggleTheme}) {
     {!sales.length&&<p className="empty">{day&&lastDay&&day>lastDay?'Choose an end date on or after the start date.':salesLoading?'Loading sales report…':'No receipts for this date range.'}</p>}
    </section>}
    {tab==='Settings'&&<section className="card"><h2>Popup keyboard</h2><div className="business-fields"><label>Mode<select value={keyboard.mode} onChange={e=>setKeyboard({...keyboard,mode:e.target.value})}><option value="auto">Automatic</option><option value="open">Always open</option><option value="closed">Always closed</option></select></label><label>Width (px)<input type="number" min="200" max="1200" value={keyboard.width} onChange={e=>setKeyboard({...keyboard,width:Number(e.target.value)})}/></label><label>Height (px)<input type="number" min="120" max="700" value={keyboard.height} onChange={e=>setKeyboard({...keyboard,height:Number(e.target.value)})}/></label></div></section>}
-   {tab==='Settings'&&<div className="columns">
+   {tab==='Settings'&&<div className="settings-columns">
     <section className="card">{can('settings')&&<><h2>Shop details</h2>
-     <form className="form" onSubmit={e=>{e.preventDefault();run(async()=>{await rpc('saveSettings',settings);notify('Shop settings saved.')})}}>
+     <form className="form shop-horizontal" onSubmit={e=>{e.preventDefault();run(async()=>{await rpc('saveSettings',settings);notify('Shop settings saved.')})}}>
       <label>Shop name<input value={settings.shop} required maxLength="80" onChange={e=>setSettings({...settings,shop:e.target.value})}/></label>
       <label>Low-stock threshold<input type="number" required min="0" max="10000" value={settings.threshold??3} onChange={e=>setSettings({...settings,threshold:e.target.value})}/></label><button disabled={working}>Save shop settings</button>
      </form>
