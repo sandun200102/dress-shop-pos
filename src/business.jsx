@@ -1,5 +1,8 @@
 import React,{useEffect,useRef,useState} from 'react'
+import {printBrowserReceipt} from './browser-receipt.mjs'
+import {printViaBridge} from './print-bridge.mjs'
 import paperOptions from '../print-paper.json'
+import {feedMillimeters,hasLocalPrint,localPrintAction} from './print-settings.jsx'
 import {dayKey,shiftDay,MetricCards} from './workspace.jsx'
 
 const money=value=>new Intl.NumberFormat('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2}).format(value/100)
@@ -17,17 +20,76 @@ const month=()=>dayKey().slice(0,7)
 const fields=event=>Object.fromEntries(new FormData(event.currentTarget))
 
 export function previewHtml(html,printLabel='Print document',profile=null){
+ if(profile){
+  const receipt=printLabel==='Print receipt'
+  const top=feedMillimeters(profile.topFeed,receipt?2:0)
+  const bottom=feedMillimeters(profile.bottomFeed,receipt?3:0)
+  html=html.replace(/<\/head>/i,`<style>main,main.receipt{padding-top:${top}mm;padding-bottom:${bottom}mm}</style></head>`)
+ }
+ const isReceipt=printLabel==='Print receipt'
  const dialog=document.createElement('dialog')
  const frame=document.createElement('iframe')
  frame.title='Document preview'
+ if(isReceipt&&profile){
+  frame.style.width=profile.paper==='80 mm'?'80mm':profile.paper==='58 mm'?'58mm':'148mm'
+  frame.style.maxWidth='none'
+  frame.style.margin='0 auto'
+  dialog.style.maxWidth='calc(100vw - 16px)'
+ }
  const controls=document.createElement('div')
  const print=document.createElement('button')
  print.textContent=printLabel
  print.type='button'
  print.disabled=true
- frame.onload=()=>{print.disabled=false}
- frame.srcdoc=html
- print.onclick=()=>{frame.contentWindow.focus();frame.contentWindow.print()}
+ let heightMicrons
+ frame.onload=()=>{
+  if(profile&&profile.paper!=='A5'){
+   const main=frame.contentDocument?.querySelector('main')
+   if(main){
+    // Roll paper needs a page sized to the complete document, including feed.
+    const height=Math.max(30,Math.ceil(main.getBoundingClientRect().height*25.4/96)+2)
+    heightMicrons=height*1000
+    const pageStyle=frame.contentDocument.createElement('style')
+    pageStyle.textContent=`@page{size:${profile.paper==='80 mm'?80:58}mm ${height}mm;margin:0}`
+    if(isReceipt){frame.style.height=Math.ceil(height*96/25.4)+'px';frame.style.maxHeight='none'}
+    frame.contentDocument.head.append(pageStyle)
+   }
+  }
+  print.disabled=false
+ }
+ const printStatus=document.createElement('p')
+ printStatus.className='receipt-print-info'
+ printStatus.setAttribute('role','status')
+ printStatus.hidden=true
+ const bridgePrinter=!hasLocalPrint&&isReceipt&&profile&&profile.paper!=='A5'?profile.printer.trim():''
+ print.onclick=async()=>{
+  if(bridgePrinter){
+   print.disabled=true;printStatus.hidden=false;printStatus.textContent='Sending to printer…'
+   try{await printViaBridge(frame.contentWindow,profile.paper,bridgePrinter);printStatus.textContent='Sent to '+bridgePrinter+'.'}
+   catch(error){printStatus.textContent=error.message}
+   finally{print.disabled=false}
+   return
+  }
+  if(!hasLocalPrint&&isReceipt){
+   print.disabled=true;printStatus.hidden=true
+   try{await printBrowserReceipt(html,profile?.paper||'58 mm')}
+   catch(error){printStatus.hidden=false;printStatus.textContent=error.message}
+   finally{print.disabled=false}
+   return
+  }
+  if(!hasLocalPrint||!profile?.printer?.trim()){
+   frame.contentWindow.focus();frame.contentWindow.print()
+   return
+  }
+  print.disabled=true
+  printStatus.hidden=false
+  printStatus.textContent='Sending to printer…'
+  try{
+   await localPrintAction('printLocalDocument',{html:frame.contentDocument?'<!doctype html>'+frame.contentDocument.documentElement.outerHTML:html,printer:profile.printer,paper:profile.paper,heightMicrons,receipt:printLabel==='Print receipt'})
+   printStatus.textContent='Sent to '+profile.printer+'.'
+  }catch(error){printStatus.textContent=error.message}
+  finally{print.disabled=false}
+ }
  const close=document.createElement('button')
  close.textContent='Close preview'
  close.type='button'
@@ -38,13 +100,14 @@ export function previewHtml(html,printLabel='Print document',profile=null){
  if(profile){
   const info=document.createElement('p')
   info.className='receipt-print-info'
-  info.textContent=profile.paper+(profile.printer?.trim()?' · Preferred printer: '+profile.printer.trim():'')
+  info.textContent=profile.paper+(hasLocalPrint&&profile.printer?.trim()?' · Preferred printer: '+profile.printer.trim():'')+(bridgePrinter?' · Print bridge: '+bridgePrinter:isReceipt&&!hasLocalPrint?' · Graphics driver required (not Generic / Text Only).':'')
   dialog.append(info)
  }
- dialog.append(frame)
+ dialog.append(printStatus,frame)
  dialog.addEventListener('close',()=>dialog.remove(),{once:true})
  document.body.append(dialog)
  dialog.showModal()
+ frame.srcdoc=html
 }
 
 export function printReport({shop,title,subtitle,columns,records,summary,profile}){
@@ -325,8 +388,8 @@ export function StaffDesk({rpc,run,working,notify}){
  </>
 }
 
-const emptyLine=()=>({key:Math.random().toString(36),product:'',qty:'1',cost:''})
-export function GRN({rpc,run,working,notify,shop,profile}){
+const emptyLine=()=>({key:Math.random().toString(36),product:'',qty:'1',cost:'',sellingPrice:'',search:''})
+export function GRN({rpc,run,working,notify,shop,profile,onStockChange}){
  const report=useRange(rpc,'getGrns')
  const [suppliers,setSuppliers]=useState([]),[supplierFilter,setSupplierFilter]=useState('')
  useEffect(()=>{rpc('suppliers').then(setSuppliers).catch(e=>notify(e.message,true))},[])
@@ -342,11 +405,11 @@ export function GRN({rpc,run,working,notify,shop,profile}){
  const columns=['GRN','Date','Supplier','Invoice','Payment type','Total','Paid','Credit balance']
  const records=filtered.map(row=>['#'+row.id,row.day,row.supplier,row.invoice||'—',row.method,format(row.total),format(row.paid),format(row.balance)])
  const totals=['Received '+format(filtered.reduce((sum,row)=>sum+row.total,0)),'Paid '+format(filtered.reduce((sum,row)=>sum+row.paid,0)),'Credit balance '+format(filtered.reduce((sum,row)=>sum+row.balance,0))]
- const printGrn=row=>printReport({shop,title:'Goods received note #'+row.id,subtitle:[row.day,row.supplier,row.invoice?'Invoice '+row.invoice:null].filter(Boolean).join(' · '),columns:['Item','Qty','Unit cost','Amount'],records:row.items.map(item=>[item.name,item.qty,format(item.cost),format(item.qty*item.cost)]),summary:['Payment type '+row.method,'Total '+format(row.total),'Paid '+format(row.paid),'Credit balance '+format(row.balance)],profile})
+ const printGrn=row=>printReport({shop,title:'Goods received note #'+row.id,subtitle:[row.day,row.supplier,row.invoice?'Invoice '+row.invoice:null].filter(Boolean).join(' · '),columns:['Item','Qty','Buying price','Selling price','Amount'],records:row.items.map(item=>[item.name,item.qty,format(item.cost),item.selling_price==null?'—':format(item.selling_price),format(item.qty*item.cost)]),summary:['Payment type '+row.method,'Total '+format(row.total),'Paid '+format(row.paid),'Credit balance '+format(row.balance)],profile})
  function save(event){
   saveForm(event,run,async(data,form)=>{
-   const number=await rpc('addGrn',{token:grnToken.current??=crypto.randomUUID(),day:data.day,supplierId:Number(data.supplier),invoice:data.invoice,method,paid:method==='Cash'?total:method==='Credit'?0:cents(data.partial),items:lines.map(row=>({product:Number(row.product),qty:Number(row.qty),cost:cents(row.cost)}))})
-   grnToken.current=null;form.reset();setLines([emptyLine()]);setMethod('Cash');await report.reload();setDetail(await rpc('getGrn',number));notify('GRN saved and stock updated.')
+   const number=await rpc('addGrn',{token:grnToken.current??=crypto.randomUUID(),day:data.day,supplierId:Number(data.supplier),invoice:data.invoice,method,paid:method==='Cash'?total:method==='Credit'?0:cents(data.partial),items:lines.map(row=>({product:Number(row.product),qty:Number(row.qty),cost:cents(row.cost),sellingPrice:cents(row.sellingPrice)}))})
+   grnToken.current=null;form.reset();setLines([emptyLine()]);setMethod('Cash');await report.reload();setDetail(await rpc('getGrn',number));notify('GRN saved and stock updated.');await onStockChange?.().catch(()=>{})
   })
  }
  return <>
@@ -361,10 +424,14 @@ export function GRN({rpc,run,working,notify,shop,profile}){
     </div>
     {lines.map((line,i)=>{
      const change=(key,value)=>setLines(current=>current.map((row,j)=>i===j?{...row,[key]:value}:row))
+     const selectVariant=variant=>setLines(current=>current.map((row,j)=>i===j?{...row,product:String(variant.id),search:variant.barcode,sellingPrice:variant.price>0?(variant.price/100).toFixed(2):''}:row))
+     const search=line.search.trim().toLowerCase()
+     const matches=products.filter(row=>!search||[row.barcode,row.name,row.size,row.color].join(' ').toLowerCase().includes(search)||String(row.id)===line.product)
      return <div className="business-fields grn-line" key={line.key}>
-      <label>Stock variant<select required value={line.product} onChange={e=>change('product',e.target.value)}><option value="">Select variant</option>{products.map(row=><option key={row.id} value={row.id}>{row.name} / {row.size} / {row.color}</option>)}</select></label>
+      <label>Search / scan barcode<input value={line.search} placeholder="Scan barcode or search name" onChange={e=>{const value=e.target.value;const exact=products.find(row=>row.barcode===value.trim());if(exact)selectVariant(exact);else setLines(current=>current.map((row,j)=>i===j?{...row,search:value,product:'',sellingPrice:''}:row))}} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();const exact=products.find(row=>row.barcode===e.currentTarget.value.trim());if(exact)selectVariant(exact);else if(matches.length===1)selectVariant(matches[0]);else notify('Select a matching stock variant.',true)}}}/></label>
+      <label>Stock variant<select required value={line.product} onChange={e=>{const variant=products.find(row=>String(row.id)===e.target.value);if(variant)selectVariant(variant);else setLines(current=>current.map((row,j)=>i===j?{...row,product:'',search:'',sellingPrice:''}:row))}}><option value="">Select variant</option>{matches.map(row=><option key={row.id} value={row.id}>{row.name} / {row.size} / {row.color} · {row.barcode}</option>)}</select></label>
       <label>Quantity<input type="number" min="1" max="100000" value={line.qty} onChange={e=>change('qty',e.target.value)} required/></label>
-      <label>Unit cost (Rs.)<input inputMode="decimal" value={line.cost} onChange={e=>change('cost',e.target.value)} required/></label>
+      <label>Buying price / unit (Rs.)<input inputMode="decimal" value={line.cost} onChange={e=>change('cost',e.target.value)} required/></label><label>Selling price / unit (Rs.)<input inputMode="decimal" value={line.sellingPrice} onChange={e=>change('sellingPrice',e.target.value)} required/></label>
       <button type="button" className="secondary" disabled={lines.length===1} onClick={()=>setLines(current=>current.filter((_,j)=>i!==j))}>Remove</button>
      </div>
     })}
@@ -374,7 +441,7 @@ export function GRN({rpc,run,working,notify,shop,profile}){
   {detail&&<section className="card"><h2>GRN #{detail.id} · {detail.supplier}</h2>
    <div className="business-totals"><strong>Total {format(detail.total)}</strong><strong>Paid {format(detail.paid)}</strong><strong>Credit balance {format(detail.balance)}</strong></div>
    <div className="business-toolbar"><button onClick={()=>printGrn(detail)}>Print GRN</button><button className="secondary" onClick={()=>setDetail(null)}>Close details</button></div>
-   <Table columns={['Item','Qty','Unit cost','Amount']} rows={detail.items.map(item=>[item.name,item.qty,format(item.cost),format(item.qty*item.cost)])}/>
+   <Table columns={['Item','Qty','Buying price','Selling price','Amount']} rows={detail.items.map(item=>[item.name,item.qty,format(item.cost),item.selling_price==null?'—':format(item.selling_price),format(item.qty*item.cost)])}/>
    <h3>Supplier payments</h3><Table columns={['Date','Amount']} rows={detail.payments.map(entry=>[entry.day,format(entry.amount)])}/>
    {!!detail.balance&&<form className="business-fields" onSubmit={e=>saveForm(e,run,async(data,form)=>{
     await rpc('payGrn',{id:detail.id,day:data.day,amount:cents(data.amount)});form.reset();setDetail(await rpc('getGrn',detail.id));await report.reload();notify('Supplier payment saved.')

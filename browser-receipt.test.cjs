@@ -1,0 +1,3 @@
+const test=require('node:test');const assert=require('node:assert/strict');
+test('roll length follows content and rounds up with 2mm clearance',async()=>{const {receiptPageHeight}=await import('./src/browser-receipt.mjs');assert.equal(receiptPageHeight(96),28);assert.equal(receiptPageHeight(400),108);assert.equal(receiptPageHeight(0),20)});
+test('print CSS uses correct roll width and removes viewport height',async()=>{const {receiptPrintCss}=await import('./src/browser-receipt.mjs');assert.match(receiptPrintCss('58 mm',108),/size:58mm 108mm/);assert.match(receiptPrintCss('80 mm',90),/size:80mm 90mm/);assert.match(receiptPrintCss('58 mm',108),/min-height:0!important/)});

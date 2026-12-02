@@ -1,0 +1,6 @@
+# V14 upgrade
+1. Back up the database. Apply upgrade-v14.sql in Supabase SQL Editor after previous migrations (including V13).
+2. Set POS_DEVELOPER_PASSWORD to a unique strong password in the server .env or hosting environment variables. Never use VITE_ variables or distribute this password. Restart/redeploy the backend. Existing settings remain unchanged; edits are disabled if the password is unset. An authorized Settings user needs this additional password; unlock lasts five minutes. Desktop settings edits need an online server session. Database/hosting owners can still change settings directly.
+3. Install dependencies, npm run build, npm start. Rebuild desktop with npm run desktop:win if used.
+4. Inventory creates metadata only, with zero stock and zero selling price. Existing stock and prices are preserved on edit. GRN receives stock, stores FIFO buying cost, and sets the variant's current selling price (applies to all remaining units of that variant). Historical bills retain their sale price. Historical GRNs without selling price show a dash.
+5. In V16, web printing uses the standard browser print dialog with the shared HTML receipt. A graphics-capable printer driver is required for formatted output. Desktop RAW printing is unchanged.

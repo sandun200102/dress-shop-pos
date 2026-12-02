@@ -1,0 +1,4 @@
+const test=require('node:test');const assert=require('node:assert/strict');const {formatReceipt,receiptNumber}=require('./receipt.cjs');const papers=require('./print-paper.json');
+const receipt={id:23,created:'2026-12-01T04:00:00Z',items:[{name:'Dress',qty:1,price:250000,line_total:250000}],total:250000,method:'Cash',cash_received:250000};
+test('online bill number is padded without changing database id',()=>{assert.equal(receiptNumber(1),'00000001');assert.equal(receiptNumber(23),'00000023');assert.equal(receipt.id,23);assert.equal(receiptNumber(8000000000000001),'8000000000000001')});
+for(const paper of ['58 mm','80 mm'])test(paper+' common thermal layout',()=>{const html=formatReceipt(receipt,'Dress Shop',null,papers[paper]);assert.match(html,/<h1>00000023<\/h1>/);assert.ok(html.includes('width:'+papers[paper].width));assert.match(html,/overflow:visible!important/);assert.match(html,/2500\.00/)});

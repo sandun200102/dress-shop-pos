@@ -2,7 +2,7 @@ const express=require('express')
 const {extensions,access:extensionAccess}=require('./extensions.cjs')
 const {Pool,types}=require('pg')
 const path=require('node:path')
-const {randomBytes}=require('node:crypto')
+const {randomBytes,createHash,timingSafeEqual}=require('node:crypto')
 const {business,permissions:businessPermissions}=require('./business.cjs')
 const {open}=require('./db.cjs')
 const {localAuth}=require('./auth.cjs')
@@ -15,7 +15,7 @@ types.setTypeParser(20,input=>{
  return value
 })
 
-async function createApp(pool,{origin,username,password}={}){
+async function createApp(pool,{origin,username,password,developerPassword=process.env.POS_DEVELOPER_PASSWORD}={}){
  const auth=await localAuth(pool)
  if(!auth.status().configured){
   if(!username||!password)throw Error('Set POS_ADMIN_USERNAME and POS_ADMIN_PASSWORD for the first launch.')
@@ -32,7 +32,7 @@ async function createApp(pool,{origin,username,password}={}){
  const access={
   ...businessPermissions, ...extensionAccess,
   authStatus:'public',login:'public',logout:'session',registerInfo:'session',changePassword:'session',
-  listUsers:'superAdmin',addUser:'superAdmin',saveAccess:'superAdmin',deleteUser:'superAdmin',resetPassword:'superAdmin',saveReceiptLogo:'settings',
+  checkoutPriceChanges:'superAdmin',listUsers:'superAdmin',addUser:'superAdmin',saveAccess:'superAdmin',deleteUser:'superAdmin',resetPassword:'superAdmin',saveReceiptLogo:'settings',unlockBranding:'settings',lockBranding:'settings',
   offlineSnapshot:'checkout',offlineCheckout:'checkout',products:['checkout','inventory','overview'],variantOptions:'inventory',addVariantOption:'inventory',saveProduct:'inventory',saveMissingStockCost:'superAdmin',
   scan:'checkout',checkout:'checkout',returnSale:[['checkout','returns']],receipt:[['checkout','returns'],'sales','overview'],
   report:['sales','overview'],exportSales:[['sales','exportSales']],print:['checkout','returns','sales'],saveSettings:'settings'
@@ -66,16 +66,30 @@ async function createApp(pool,{origin,username,password}={}){
   const end=(Math.floor((Date.now()+sriLanka)/day)+1)*day-sriLanka
   return [new Date(end-7*day).toISOString(),new Date(end).toISOString()]
  }
+ const brandingAttempts=new Map()
+ const digest=value=>createHash('sha256').update(value).digest()
+ function requireBranding(client){if(!developerPassword||client.brandingUntil<=Date.now()||!client.brandingUntil)throw Error('Unlock developer settings first.')}
  const handlers={
+  unlockBranding(data,client){
+   if(!developerPassword)throw Error('Developer password is not configured on the server.')
+   const user=auth.status().user.username, now=Date.now()
+   let attempt=brandingAttempts.get(user)
+   if(!attempt||attempt.until<=now){attempt={count:0,until:now+15*60000};brandingAttempts.set(user,attempt)}
+   if(attempt.count>=5)throw Error('Too many attempts. Try again in 15 minutes.')
+   if(typeof data?.password!=='string'||data.password.length>512||!timingSafeEqual(digest(data.password),digest(developerPassword))){attempt.count++;throw Error('Incorrect developer password.')}
+   brandingAttempts.delete(user);client.brandingUntil=now+5*60000;return {expires:client.brandingUntil}
+  },
+  lockBranding(data,client){delete client.brandingUntil;return true},
+  checkoutPriceChanges:async()=> (await pool.query('SELECT c.*,s.deleted_at FROM checkout_price_changes c LEFT JOIN sales s ON s.id=c.sale ORDER BY c.created DESC,c.sale DESC LIMIT 1000')).rows,
   ...business(pool,auth), ...extensions(pool,auth,db),
   authStatus:()=>auth.status(),login:auth.login,logout:auth.logout,changePassword:auth.changePassword,
   listUsers:auth.listUsers,addUser:auth.addUser,saveAccess:auth.saveAccess,deleteUser:auth.deleteUser,resetPassword:auth.resetPassword,
   registerInfo:async()=>{const data=await settings();return {shop:data.shop||'Dress Shop',threshold:data.threshold??2,logoSet:!!data.receiptLogo,receiptLogo:data.receiptLogo||null,receiptDetails:data.receiptDetails??{}}},
   offlineSnapshot:async()=>{const [products,data]=await Promise.all([db.products(),settings()]);return {products,settings:data}},
-  offlineCheckout:async(data,client)=>{const t=Date.parse(data.offlineCreated);if(!Number.isFinite(t)||t>Date.now()+300000||t<Date.now()-30*86400000)throw Error('Offline sale timestamp requires administrator review.');return issue(await db.checkout(data,null,[],new Date(t).toISOString()),client)},
-  products:db.products,variantOptions:db.variantOptions,addVariantOption:db.addVariantOption,saveProduct:db.saveProduct,saveMissingStockCost:db.saveMissingStockCost,
-  scan:db.scan,checkout:async(data,client)=>checkoutResponse(data,client,()=>db.checkout(data)),
-  returnSale:async(data,client)=>checkoutResponse(data,client,()=>db.returnSale({...data,returnActor:auth.status().user.username})),
+  offlineCheckout:async(data,client)=>{const t=Date.parse(data.offlineCreated);if(!Number.isFinite(t)||t>Date.now()+300000||t<Date.now()-30*86400000)throw Error('Offline sale timestamp requires administrator review.');return issue(await db.checkout({...data,checkoutActor:auth.status().user.username},null,[],new Date(t).toISOString()),client)},
+  products:db.products,variantOptions:db.variantOptions,addVariantOption:db.addVariantOption,saveProduct:data=>db.saveProduct({...data,metadataOnly:true}),saveMissingStockCost:db.saveMissingStockCost,
+  scan:db.scan,checkout:async(data,client)=>checkoutResponse(data,client,()=>db.checkout({...data,checkoutActor:auth.status().user.username})),
+  returnSale:async(data,client)=>checkoutResponse(data,client,()=>db.returnSale({...data,checkoutActor:auth.status().user.username,returnActor:auth.status().user.username})),
   async receipt(id){
    const row=await db.receipt(id)
    if(row.deleted_at&&!auth.allows('superAdmin'))throw Error('Receipt not found.')
@@ -97,7 +111,8 @@ async function createApp(pool,{origin,username,password}={}){
    const csv=rows.map(row=>[row.id,new Date(row.created).toISOString(),row.original?'Return / exchange':'Sale',row.original??'',row.method,cash(row.total),cash(row.cash_total),cash(row.card_total)])
    return {filename:'sales.csv',content:'\ufeff'+[columns,...csv].map(values=>values.join(',')).join('\r\n')+'\r\n'}
   },
-  saveSettings(data){
+  saveSettings(data,client){
+   requireBranding(client)
    const threshold=Number(data.threshold)
    if(!Number.isInteger(threshold)||threshold<0||threshold>10000)throw Error('Enter a stock alert level from 0 to 10000.')
    const patch={shop:String(data.shop??'').trim().slice(0,80)||'Dress Shop',threshold}
@@ -109,7 +124,8 @@ async function createApp(pool,{origin,username,password}={}){
    }
    return patchSettings(patch)
   },
-  saveReceiptLogo(logo){
+  saveReceiptLogo(logo,client){
+   requireBranding(client)
    if(logo!==null){
     const {width,height,data}=logo??{}
     if(!Number.isInteger(width)||width<8||width>192||width%8||!Number.isInteger(height)||height<1||height>80||typeof data!=='string'||data.length>2560)throw Error('Invalid receipt logo.')
@@ -124,7 +140,7 @@ async function createApp(pool,{origin,username,password}={}){
    if(!Number.isSafeInteger(id)||id<1||!Object.hasOwn(paperOptions,paper))throw Error('Select a valid receipt and paper size.')
    if(!auth.allows('sales')&&!client.issued.has(id))throw Error('You can print receipts completed in this session.')
    const [row,data]=await Promise.all([db.receipt(id),settings()]);if(row.deleted_at)throw Error('Deleted bills are view only.')
-   return {html:formatReceipt(row,data.shop||'Dress Shop',data.receiptLogo,paperOptions[paper],data.receiptDetails)}
+   return {receipt:row,html:formatReceipt(row,data.shop||'Dress Shop',data.receiptLogo,paperOptions[paper],data.receiptDetails)}
   }
  }
  app.use((req,res,next)=>{
@@ -149,6 +165,7 @@ async function createApp(pool,{origin,username,password}={}){
     return handlers[name](data,client)
    })
    if(name==='login'){
+    delete client.brandingUntil
     const key=randomBytes(32).toString('hex')
     client.expires=Date.now()+ttl
     sessions.delete(token)

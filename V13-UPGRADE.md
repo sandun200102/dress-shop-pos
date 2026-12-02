@@ -1,0 +1,6 @@
+# Barcode and checkout price changes
+1. Back up the existing database. Run upgrade-v13.sql in Supabase SQL Editor (after existing migrations). Do not reset existing data.
+2. Replace application source, run npm ci, npm run build, npm start. Redeploy cloud backend and rebuild Electron if used.
+3. Inventory > Add variant: choose Auto generate on save, Manual entry, or Scan existing barcode. Scanner should operate as a keyboard with Enter suffix. Fill remaining product fields and save; existing unique barcode constraint rejects duplicates. Generated barcodes are CODE128-compatible internal identifiers.
+4. Checkout > Edit unit price: enter the actual unit selling price before saving. Inventory price stays unchanged. Completed overrides are logged in the same database transaction as the bill. Changes reverted before checkout are not logged. Manual items have no catalog price to compare. Held sales retain overrides only if the catalog price is unchanged.
+5. Super Admin > Checkout Price Changes shows latest 1000 saved changes. Offline checkout overrides are recorded in cloud after successful sync; the report and product creation require online access in this project's existing hybrid mode. Existing unsynced sales can conflict if catalog prices change.

@@ -8,6 +8,7 @@
   "scripts": {
     "build": "vite build",
     "start": "node --env-file-if-exists=.env server.cjs",
+    "bridge": "node print-bridge.cjs",
     "dev": "npm run build && npm start",
     "import:sqlite": "node --env-file-if-exists=.env import-sqlite.cjs",
     "desktop": "npm run build && electron .",
@@ -35,6 +36,8 @@
     "files": [
       "dist/**/*",
       "desktop.cjs",
+      "desktop-print.cjs",
+      "windows-thermal.cjs",
       "offline.cjs",
       "reconnect.cjs",
       "receipt.cjs",

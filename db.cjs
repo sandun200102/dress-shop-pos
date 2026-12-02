@@ -54,16 +54,16 @@ function open(pool) {
     if(item.product>0&&item.status==='stock')await change(item.product,-item.qty)
     entries.set(item.product,item)
    }
-   for (const {id, qty, expectedPrice} of data.items) {
+   for (const {id, qty, expectedPrice, overridePrice} of data.items) {
     amount(qty,1,100000)
     if (!Number.isSafeInteger(id)||id<=0) throw Error('Invalid stock variant.')
     if (entries.has(id)) throw Error('A variant can only appear once in this transaction.')
     const row = await one('SELECT * FROM products WHERE id=?',id)
     if (!row) throw Error('Variant not found.')
-    if (expectedPrice !== undefined && row.price !== expectedPrice) throw Error('A variant price changed. Clear the cart and scan the items again.')
+    if ((overridePrice !== undefined || expectedPrice !== undefined) && row.price !== expectedPrice) throw Error('A variant price changed. Clear the cart and scan the items again.')
     await change(id,-qty)
     const provenance=await one('SELECT gi.cost,g.supplier_id FROM grn_items gi JOIN grns g ON g.id=gi.grn WHERE gi.product=? AND g.day <= COALESCE(?::timestamptz,now())::date ORDER BY g.id DESC LIMIT 1',id,created)
-    entries.set(id,{product:id,name:row.name,size:row.size,color:row.color,price:row.price,qty,unit_cost:provenance?.cost??null,supplier_id:provenance?.supplier_id??null})
+    entries.set(id,{product:id,name:row.name,size:row.size,color:row.color,price:overridePrice===undefined?row.price:amount(overridePrice),original_price:row.price,barcode:row.barcode,qty,unit_cost:provenance?.cost??null,supplier_id:provenance?.supplier_id??null})
    }
    const manualItems=data.manualItems??[]
    if (!Array.isArray(manualItems)||manualItems.length>100) throw Error('Too many manual items.')
@@ -96,6 +96,7 @@ function open(pool) {
    const {id}=await one('INSERT INTO sales(id,token,created,total,discount,paid,method,original,card_amount) VALUES((SELECT COALESCE(MAX(id),0)+1 FROM sales),?,COALESCE(?::timestamptz,now()),?,?,?,?,?,?) RETURNING id',data.token,created,total,discount,paid,data.method,original,card)
    for(const item of entries.values())await query('INSERT INTO lines(sale,product,name,size,color,qty,price,line_total,unit_cost,supplier_id) VALUES(?,?,?,?,?,?,?,?,?,?)',id,item.product,item.name,item.size,item.color,item.qty,item.price,item.line_total??item.qty*item.price,item.unit_cost??null,item.supplier_id??null)
    for(const item of entries.values()){
+    if(item.qty>0&&item.product>0&&item.original_price!==undefined&&item.price!==item.original_price)await query('INSERT INTO checkout_price_changes(sale,product,created,actor,name,size,color,barcode,original_price,checkout_price,qty) VALUES(?,?,COALESCE(?::timestamptz,now()),?,?,?,?,?,?,?,?)',id,item.product,created,data.checkoutActor||'unknown',item.name,item.size,item.color,item.barcode,item.original_price,item.price,item.qty)
     if(item.product<=0)continue
     if(item.qty>0){
      await query('INSERT INTO sale_batch_allocations(sale,product,batch,qty) SELECT ?,?,batch,qty FROM pos_take_fifo(?,?)',id,item.product,item.product,item.qty)
@@ -126,26 +127,27 @@ function open(pool) {
   },
   scan:async code=>(await one('SELECT * FROM products WHERE barcode=? AND id>0',String(code).trim()))||null,
   saveProduct(data) {
+   if(!data.id&&!String(data.barcode||'').trim())data={...data,barcode:'DS-'+require('node:crypto').randomBytes(10).toString('hex').toUpperCase()}
    const fields = ['barcode','name','size','color'].map(key=>String(data[key]||'').trim())
    if (fields.some(value=>!value||value.length>120)||!/^[\x20-\x7e]+$/.test(fields[0])) throw Error('Enter a name, size, color and printable barcode (up to 120 characters each).')
-   const price = amount(data.price)
-   const quantity = amount(data.stock,0,10000000)
-   const unitCost = data.unitCost == null ? null : amount(data.unitCost)
+   const price = data.metadataOnly ? 0 : amount(data.price)
+   const quantity = data.metadataOnly ? 0 : amount(data.stock,0,10000000)
+   const unitCost = data.metadataOnly || data.unitCost == null ? null : amount(data.unitCost)
    const expectedStock = data.expectedStock === undefined ? undefined : amount(data.expectedStock,0,10000000)
    if (data.id && (!Number.isSafeInteger(data.id)||data.id<=0)) throw Error('Invalid stock variant.')
    return transaction(async ()=>{
     let product
     let added = quantity
     if(data.id){
-     const previous = await one('SELECT stock FROM products WHERE id=? FOR UPDATE',data.id)
+     const previous = await one('SELECT stock,price FROM products WHERE id=? FOR UPDATE',data.id)
      if(!previous)throw Error('Variant not found.')
-     const metadataOnly = expectedStock !== undefined && quantity === expectedStock
+     const metadataOnly = data.metadataOnly || (expectedStock !== undefined && quantity === expectedStock)
      if(!metadataOnly && expectedStock !== undefined && expectedStock !== previous.stock){
       throw Error('Stock changed while editing. Refresh Inventory and try again.')
      }
      const stock = metadataOnly ? previous.stock : quantity
      added = stock - previous.stock
-     product = await one('UPDATE products SET barcode=?,name=?,size=?,color=?,price=?,stock=? WHERE id=? RETURNING id',...fields,price,stock,data.id)
+     product = await one('UPDATE products SET barcode=?,name=?,size=?,color=?,price=?,stock=? WHERE id=? RETURNING id',...fields,data.metadataOnly?previous.price:price,stock,data.id)
     }else{
      product = await one('INSERT INTO products(id,barcode,name,size,color,price,stock) VALUES((SELECT COALESCE(MAX(id),0)+1 FROM products WHERE id>0),?,?,?,?,?,?) RETURNING id',...fields,price,quantity)
     }

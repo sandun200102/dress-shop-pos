@@ -178,12 +178,12 @@ function business(pool,auth){
    const day=today()
    return {profile:{id:employeeId,name,title,joined,base_salary,pay_type,overtime_rate},history:payroll,day,...await staffMonth(client,employee,day.slice(0,7)+'-01')}
   }),
-  grnProducts:()=>rows('SELECT id,name,size,color FROM products WHERE id>0 ORDER BY name,size,color'),
+  grnProducts:()=>rows('SELECT id,name,size,color,barcode,price FROM products WHERE id>0 ORDER BY name,size,color'),
   getGrns:data=>grnRows(range(data)),
   getGrn:async value=>{
    const [grn]=await grnRows([id(value)])
    if(!grn)throw Error('GRN not found.')
-   return {...grn,items:await rows('SELECT product,name,qty,cost FROM grn_items WHERE grn=$1 ORDER BY name',[grn.id]),payments:await rows('SELECT day::text,amount FROM grn_payments WHERE grn=$1 ORDER BY id',[grn.id])}
+   return {...grn,items:await rows('SELECT product,name,qty,cost,selling_price FROM grn_items WHERE grn=$1 ORDER BY name',[grn.id]),payments:await rows('SELECT day::text,amount FROM grn_payments WHERE grn=$1 ORDER BY id',[grn.id])}
   },
   addGrn:data=>transaction(pool,async client=>{
    const key=token(data.token)
@@ -200,16 +200,16 @@ function business(pool,auth){
     if(seen.has(product))throw Error('Add each product only once.')
     seen.add(product)
     if(!Number.isInteger(line.qty)||line.qty<1||line.qty>100000)throw Error('Quantity must be between 1 and 100,000.')
-    return {product,qty:line.qty,cost:amount(line.cost)}
+    const sellingPrice=amount(line.sellingPrice);if(sellingPrice>100000000)throw Error('Selling price exceeds the supported limit.');return {product,qty:line.qty,cost:amount(line.cost),sellingPrice}
    })
    const total=amount(items.reduce((sum,line)=>sum+line.qty*line.cost,0))
    const valid={Cash:paid===total,Credit:paid===0,Mixed:paid>0&&paid<total}
    if(!Object.hasOwn(valid,data.method)||!valid[data.method])throw Error('Cash must pay the full amount, Credit must pay zero, and Mixed needs a partial payment.')
    const {rows:[grn]}=await client.query('INSERT INTO grns(day,supplier,invoice,total,method,actor,token,supplier_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id',[day,supplier,invoice,total,data.method,actor(),key,supplierId])
    for(const item of items){
-    const {rows:[product]}=await client.query('UPDATE products SET stock=stock+$1 WHERE id=$2 AND stock+$1<=10000000 RETURNING name',[item.qty,item.product])
+    const {rows:[product]}=await client.query('UPDATE products SET stock=stock+$1,price=$3 WHERE id=$2 AND stock+$1<=10000000 RETURNING name',[item.qty,item.product,item.sellingPrice])
     if(!product)throw Error('Stock variant not found or stock limit exceeded.')
-    await client.query('INSERT INTO grn_items(grn,product,name,qty,cost) VALUES($1,$2,$3,$4,$5)',[grn.id,item.product,product.name,item.qty,item.cost])
+    await client.query('INSERT INTO grn_items(grn,product,name,qty,cost,selling_price) VALUES($1,$2,$3,$4,$5,$6)',[grn.id,item.product,product.name,item.qty,item.cost,item.sellingPrice])
     await client.query('INSERT INTO stock_batches(product,grn,supplier_id,unit_cost,remaining) VALUES($1,$2,$3,$4,$5)',[item.product,grn.id,supplierId,item.cost,item.qty])
    }
    if(paid)await client.query('INSERT INTO grn_payments(grn,day,amount) VALUES($1,$2,$3)',[grn.id,day,paid])
